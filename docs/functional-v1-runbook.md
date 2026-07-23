@@ -62,7 +62,7 @@ operator environment and the per-Trial Credential Proxy.
 git clone <repo> && cd model-benchmarking && uv sync --frozen
 ```
 
-## 2. The standard run — all harnesses, all scenarios
+## 2. The standard run — all conditions, all scenarios
 
 The sixteen-cell matrix (4 Scenario Packages × OMP, OpenCode, Hermes, Raw API) is the
 only operator-executable unit. Functional V1 hard-cuts to this contract. Existing sealed
@@ -138,10 +138,96 @@ uplink. The command fails rather than overwrite prior evidence. Any source, lock
 pricing, worker, or qualification change invalidates the record and requires a fresh output
 path. No provider key is read and no paid Trial is run.
 
+### Integrated three-model paid Campaign
+
+The integrated Campaign always starts from a new Functional V1 Home and creates exactly
+three independent 16-cell Runs in fixed order: DeepSeek V4 Flash, Hy3, then MiniMax M3.
+Choose one unique Campaign ID once, retain its Home path for inspection or interruption
+recovery, and invoke the dedicated coordinator:
+
+```sh
+CAMPAIGN_ID="$(date -u +%Y%m%dT%H%M%SZ)"
+CAMPAIGN_HOME="$PWD/.model-benchmark-paid-campaign-$CAMPAIGN_ID"
+test ! -e "$CAMPAIGN_HOME"
+scripts/run-functional-v1-campaign --home "$CAMPAIGN_HOME"
+```
+
+`test ! -e` is the always-fresh guard: a Campaign never starts in a Home containing prior
+Runs. If execution is interrupted, resume that same Campaign by reusing the exact retained
+path; do not generate a new Campaign ID:
+
+```sh
+scripts/run-functional-v1-campaign --home "$CAMPAIGN_HOME"
+```
+
+The coordinator requires the current sealed Dry-launch Qualification. It rejects unrelated,
+duplicate, or out-of-order Runs and emits canonical JSON status before every action. Never
+point it at a legacy 12-cell home. Preserve legacy evidence in place or move the complete
+home to an archival path; never merge its records into the fresh Campaign Home.
+
+The aggregate Campaign ceiling is $25. Before starting each model, the coordinator combines
+sealed prior spend with that model's full qualified worst-case Run bound: $5.64032 for
+DeepSeek, $4.64736 for Hy3, and $21.8331648 for MiniMax. It blocks before launch when the
+remaining ceiling cannot cover the next bound. An infrastructure-invalid Run also blocks;
+after reviewing its evidence, authorize exactly one replacement explicitly:
+
+```sh
+scripts/run-functional-v1-campaign --home "$CAMPAIGN_HOME" \
+  --approve-infrastructure-retry <FAILED_RUN_ID>
+```
+
+A terminal `action: complete` status contains the three Run IDs, Run Record identities, and
+actual cumulative cost. Inspect any Run with its emitted ID, then generate diagnostics only
+from this Campaign home:
+
+```sh
+uv run --frozen model-benchmark --home "$CAMPAIGN_HOME" --json inspect <RUN_ID>
+scripts/generate-functional-v1-results \
+  "$CAMPAIGN_HOME"/runs/*/run-record.json \
+  --output "$CAMPAIGN_HOME/reports"
+```
+
+The resulting dashboard remains `authority: none` / `claims: none`; Campaign membership does
+not pool model identities or turn Functional V1 into a Production Experiment.
+
 ## 3. One model / another provider route
 
-A manifest pins exactly one OpenAI-compatible route and one exact model; benchmarking N
-models means N manifests and N runs. To target a different model:
+A manifest pins exactly one route and one exact model; benchmarking N models means N
+manifests and N Runs. The integrated Campaign in section 2 is the required way to execute
+all three with aggregate spend enforcement. To execute exactly one committed model for
+diagnostics, give it its own new Functional V1 Home:
+
+```sh
+RUN_TAG="$(date -u +%Y%m%dT%H%M%SZ)"
+
+# DeepSeek V4 Flash — one fresh 16-cell Run
+DEEPSEEK_HOME="$PWD/.model-benchmark-deepseek-$RUN_TAG"
+test ! -e "$DEEPSEEK_HOME"
+MODEL_BENCHMARK_MANIFEST="$PWD/functional-v1-manifest.yaml" \
+MODEL_BENCHMARK_HOME="$DEEPSEEK_HOME" \
+  scripts/run-functional-v1
+
+# Hy3 — one fresh 16-cell Run
+HY3_HOME="$PWD/.model-benchmark-hy3-$RUN_TAG"
+test ! -e "$HY3_HOME"
+MODEL_BENCHMARK_MANIFEST="$PWD/functional-v1-hy3.yaml" \
+MODEL_BENCHMARK_HOME="$HY3_HOME" \
+  scripts/run-functional-v1
+
+# MiniMax M3 — one fresh 16-cell Run
+MINIMAX_HOME="$PWD/.model-benchmark-minimax-$RUN_TAG"
+test ! -e "$MINIMAX_HOME"
+MODEL_BENCHMARK_MANIFEST="$PWD/functional-v1-minimax-m3.yaml" \
+MODEL_BENCHMARK_HOME="$MINIMAX_HOME" \
+  scripts/run-functional-v1
+```
+
+Each command includes OMP, OpenCode, Hermes, and the Raw API Baseline across all four
+Scenarios. Raw API is a comparison condition, not a fourth model, and has no separate Run
+command. These standalone commands enforce each manifest's per-Trial limits but not the
+three-model $25 aggregate Campaign ceiling.
+
+To add a different model or provider route:
 
 1. Copy the manifest; edit `provider.base_url` (must be canonical HTTPS, no trailing
    slash) and `provider.model`.

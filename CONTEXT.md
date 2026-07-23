@@ -24,12 +24,16 @@ _Avoid_: Runner, harness
 The diagnostic milestone in which one trusted local operator executes the fixed comparison conditions through the selected Legacy Calibration Suite slice and obtains verified Result Bundles without making a statistically defensible ranking claim.
 _Avoid_: Production benchmark, decision-grade comparison, CLI smoke test
 
+**Functional V1 Campaign**:
+An operator-planned diagnostic set of one or more independent Functional V1 Runs. Each Run keeps one exact-model manifest and one sealed identity; campaign membership and execution order never merge evidence across models or create a multi-model Run.
+_Avoid_: Production Experiment, multi-model Run, pooled model result
+
 **Functional V1 Run Manifest**:
 The versioned non-secret operator declaration that fixes one Functional V1 comparison by pinning its Provider Route, exact model, shared per-cell limits, Scenario Package locks, and Functional V1 Condition Locks.
 _Avoid_: Production Experiment Manifest, mutable configuration, secret store
 
 **Resolved Functional V1 Manifest**:
-The canonical execution declaration produced by resolving a Functional V1 Run Manifest against verified immutable Functional V1 Home inputs and expanding its fixed envelope and 12 Functional V1 Trial Cells.
+The canonical execution declaration produced by resolving a Functional V1 Run Manifest against verified immutable Functional V1 Home inputs and expanding its fixed envelope and 16 Functional V1 Trial Cells.
 _Avoid_: Source YAML, mutable runtime configuration, Functional V1 Run Manifest
 
 **Functional V1 Execution Envelope**:
