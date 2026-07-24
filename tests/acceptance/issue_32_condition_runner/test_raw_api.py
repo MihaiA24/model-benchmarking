@@ -15,6 +15,10 @@ from model_benchmark.runtime.credential_proxy import (
     CredentialProxy,
     CredentialProxyConfig,
 )
+from model_benchmark.runtime.dry_launch_provider import (
+    DRY_LAUNCH_API_KEY,
+    DryLaunchProvider,
+)
 from model_benchmark.runtime.raw_api import (
     RawApiError,
     RawApiMaterializer,
@@ -272,6 +276,30 @@ def test_raw_api_makes_one_request_and_atomically_changes_only_locked_file(
     # The materializer's own UA must survive the proxy unmodified: UA-less
     # upstream traffic is tarpitted by the provider's WAF (issue #99).
     assert provider_request.headers["user-agent"] == "model-benchmark-raw-api/1"
+
+
+def test_dry_launch_provider_materializes_the_raw_api_target(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+
+    with DryLaunchProvider(model=_MODEL, route_prefix="/v1") as provider:
+        result = RawApiMaterializer().materialize(
+            RawApiRequest(
+                proxy_base_url=provider.base_url,
+                proxy_token=DRY_LAUNCH_API_KEY,
+                model=_MODEL,
+                developer_brief=b"Exercise the Raw API lifecycle.\n",
+                repository=repository,
+                target_path=_TARGET,
+                max_content_bytes=128,
+            )
+        )
+
+    assert result.outcome == "ready-for-capture"
+    assert result.reason_code == "materialized"
+    assert (repository / _TARGET).read_text(encoding="utf-8") == "before\n\n"
+    assert (repository / "unchanged.txt").read_text(encoding="utf-8") == (
+        "stable\n"
+    )
 
 
 def test_raw_api_uses_anthropic_messages_route_and_envelope(

@@ -59,6 +59,7 @@ from model_benchmark.runtime.credential_proxy import PRICING_TIERS_ENV
 from model_benchmark.runtime.dry_launch_provider import (
     DRY_LAUNCH_API_KEY,
     DRY_LAUNCH_ENV,
+    DRY_LAUNCH_TOOL_SMOKE_ENV,
 )
 from model_benchmark.runtime.functional_v1 import (
     CELL_SCHEDULE,
@@ -1292,12 +1293,16 @@ class HarborCellExecutor:
         workspace: RunWorkspace,
         *,
         dry_launch: bool = False,
+        tool_smoke: bool = False,
     ) -> None:
+        if tool_smoke and not dry_launch:
+            raise ValueError("tool smoke requires dry-launch isolation")
         self.manifest = manifest
         self.inventory = inventory
         self.packages = packages
         self.workspace = workspace
         self.dry_launch = dry_launch
+        self.tool_smoke = tool_smoke
         self._processes: set[subprocess.Popen[str]] = set()
         self._lock = threading.Lock()
 
@@ -1451,6 +1456,8 @@ class HarborCellExecutor:
             proxy_service.pop("dns")
             proxy_service["networks"] = ["proxy-only"]
             proxy_service["environment"][DRY_LAUNCH_ENV] = "1"
+            if getattr(self, "tool_smoke", False):
+                proxy_service["environment"][DRY_LAUNCH_TOOL_SMOKE_ENV] = "1"
             value["networks"].pop("provider-egress")
         path.write_text(yaml.safe_dump(value, sort_keys=True), encoding="utf-8")
 
@@ -1905,6 +1912,8 @@ class HarborCellExecutor:
             }
             if self.dry_launch:
                 environment[DRY_LAUNCH_ENV] = "1"
+                if self.tool_smoke:
+                    environment[DRY_LAUNCH_TOOL_SMOKE_ENV] = "1"
             process = subprocess.Popen(
                 arguments,
                 env=environment,

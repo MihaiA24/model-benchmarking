@@ -54,13 +54,13 @@ scenarios:
 conditions:
   omp:
     path: profiles/functional-v1/omp-v16.4.0.condition.json
-    digest: functional-v1-condition:sha256:6ee0e0957f25f8f4cd206122449f7aaaa23b689dc76c8c2c7d4a4d661e060c08
+    digest: functional-v1-condition:sha256:bf240db307fb9c30982ddc4a3be0ec582c3ef592fcf6b7804e4f98630c75b806
   opencode:
     path: profiles/functional-v1/opencode-v1.17.18.condition.json
-    digest: functional-v1-condition:sha256:0bd6c05afbde84ce7c9430fe2f46bae138ced1678a1707e0532c4ba37e94956c
+    digest: functional-v1-condition:sha256:98b2cf751782fb04c239a02a2dca973dfcf6b8053b52b285f3f9b20d3ac94ff4
   hermes:
     path: profiles/functional-v1/hermes-v0.18.2.condition.json
-    digest: functional-v1-condition:sha256:40df2329d7e9060b9b24542d693376067174faff31e6119f28586d5accf21746
+    digest: functional-v1-condition:sha256:54175ef46e2682c65307042dccb9d03dbd64641fee864ef7562fbbf3fc0569f9
   raw-api:
     path: profiles/functional-v1/raw-api-v1.condition.json
-    digest: functional-v1-condition:sha256:83b87d7d62fdb8e97aa1f2e8145a127d1f7dbdd628d27b152cbfe2764d485b15
+    digest: functional-v1-condition:sha256:eb03ab662048437577a915b44dbcba94f0311d5411f96f5c662a3e436d7c0e1d

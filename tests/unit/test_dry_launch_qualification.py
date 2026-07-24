@@ -1,16 +1,17 @@
 from __future__ import annotations
 
+import json
+import sqlite3
 import urllib.error
 import urllib.request
-
 from pathlib import Path
 
 import pytest
 
 import model_benchmark.runtime.dry_launch_qualification as qualification
 from model_benchmark.declarations.canonical import canonical_json_bytes
-from model_benchmark.declarations.schemas import SchemaRegistry
 from model_benchmark.declarations.scenario_locks import schema_root_path
+from model_benchmark.declarations.schemas import SchemaRegistry
 
 _SCHEMA_REGISTRY = SchemaRegistry(schema_root_path())
 
@@ -396,3 +397,70 @@ def test_catalog_validation_rejects_missing_protocol_route() -> None:
             provider=catalog_provider,
             route_status=404,
         )
+
+
+def test_tool_smoke_requires_successful_tool_and_materialized_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        qualification,
+        "_bundle_cell_record",
+        lambda _root, cell: {
+            "cell_id": cell["cell_id"],
+            "condition": cell["condition"],
+        },
+    )
+
+    hermes = {
+        "cell_id": "03-python-sales-by-genre-hermes",
+        "condition": "hermes",
+    }
+    hermes_bundle = tmp_path / "cells" / str(hermes["cell_id"]) / "bundle"
+    (hermes_bundle / "capture").mkdir(parents=True)
+    (hermes_bundle / "capture/capture.json").write_text(
+        json.dumps({"file_count": 1, "kind": "patch"}), encoding="utf-8"
+    )
+    (hermes_bundle / "capture/submission.patch").write_text(
+        "+# model-benchmark tool smoke\n", encoding="utf-8"
+    )
+    database = hermes_bundle / "diagnostics/agent/home/.hermes/state.db"
+    database.parent.mkdir(parents=True)
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "CREATE TABLE messages (role TEXT, tool_name TEXT, content TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO messages VALUES (?, ?, ?)",
+            ("tool", "terminal", '{"error":null,"exit_code":0}'),
+        )
+    hermes_result = qualification._tool_smoke_cell(tmp_path, hermes)
+    assert hermes_result["checks"] == [
+        "terminal-exit-zero",
+        "marker-in-submission",
+    ]
+
+    raw_api = {
+        "cell_id": "04-python-sales-by-genre-raw-api",
+        "condition": "raw-api",
+    }
+    raw_bundle = tmp_path / "cells" / str(raw_api["cell_id"]) / "bundle"
+    (raw_bundle / "capture").mkdir(parents=True)
+    (raw_bundle / "capture/capture.json").write_text(
+        json.dumps({"file_count": 1, "kind": "patch"}), encoding="utf-8"
+    )
+    (raw_bundle / "capture/submission.patch").write_text(
+        "+replacement\n", encoding="utf-8"
+    )
+    delivery = raw_bundle / (
+        "diagnostics/agent/home/.model-benchmark/raw-api-delivery.json"
+    )
+    delivery.parent.mkdir(parents=True)
+    delivery.write_text(
+        json.dumps({"outcome": "ready-for-capture", "reason_code": "materialized"}),
+        encoding="utf-8",
+    )
+    raw_result = qualification._tool_smoke_cell(tmp_path, raw_api)
+    assert raw_result["checks"] == [
+        "replacement-materialized",
+        "non-no-op-submission",
+    ]

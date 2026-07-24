@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+readonly PROJECT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+readonly WORKER=$PROJECT_ROOT/scripts/functional-v1-worker
+readonly WORKER_SOCKET=/run/model-benchmark-docker/docker.sock
+readonly WORKER_UPLINK=mb-host0
+readonly SMOKE_TAG=${MODEL_BENCHMARK_SMOKE_TAG:-$(date -u +%Y%m%dT%H%M%SZ)}
+readonly HOME_PATH=${MODEL_BENCHMARK_SMOKE_HOME:-$PROJECT_ROOT/.model-benchmark-fix-smoke-$SMOKE_TAG}
+readonly OUTPUT=${MODEL_BENCHMARK_SMOKE_OUTPUT:-$HOME_PATH/tool-smoke.json}
+readonly REFERENCE=$PROJECT_ROOT/functional-v1-manifest.yaml
+
+uplink_disabled=0
+
+restore_uplink() {
+  if [[ $uplink_disabled -eq 1 ]]; then
+    sudo ip link set "$WORKER_UPLINK" up
+    uplink_disabled=0
+  fi
+}
+
+trap restore_uplink EXIT INT TERM
+
+for command in sudo uv ip; do
+  command -v "$command" >/dev/null 2>&1 || {
+    printf 'error: required command not found: %s\n' "$command" >&2
+    exit 1
+  }
+done
+[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || {
+  printf 'error: tool smoke requires native Linux/amd64\n' >&2
+  exit 1
+}
+[[ ! -e $HOME_PATH ]] || {
+  printf 'error: smoke Home already exists: %s\n' "$HOME_PATH" >&2
+  exit 1
+}
+
+cd "$PROJECT_ROOT"
+printf '==> starting dedicated Functional V1 worker\n' >&2
+sudo bash "$WORKER" start
+export DOCKER_HOST="unix://$WORKER_SOCKET"
+
+printf '==> provisioning current sealed Functional V1 inputs\n' >&2
+uv run --offline --frozen model-benchmark --home "$HOME_PATH" --json \
+  provision "$REFERENCE"
+
+printf '==> running Hermes + Raw API no-spend tool smoke with worker uplink disabled\n' >&2
+sudo ip link set "$WORKER_UPLINK" down
+uplink_disabled=1
+uv run --offline --frozen python -m model_benchmark.runtime.dry_launch_qualification \
+  tool-smoke "$REFERENCE" --home "$HOME_PATH" --output "$OUTPUT" \
+  --worker-uplink "$WORKER_UPLINK"
+restore_uplink
+
+printf '==> passed; evidence: %s\n' "$OUTPUT" >&2
+printf '==> no paid Trials were run\n' >&2

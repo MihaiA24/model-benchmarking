@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.client
 import json
 import signal
+import subprocess
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -24,9 +25,9 @@ from model_benchmark.runtime.dry_launch_provider import (
     DRY_LAUNCH_API_KEY,
     DRY_LAUNCH_ENV,
     DRY_LAUNCH_RESPONSE,
+    HERMES_TOOL_SMOKE_COMMAND,
     DryLaunchProvider,
 )
-
 
 _MODEL = "locked/model"
 _REAL_KEY = "provider-secret-value"
@@ -730,6 +731,105 @@ def test_dry_launch_provider_is_loopback_only_and_openai_compatible() -> None:
             assert (b"data: [DONE]" in payload) is streaming
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_dry_launch_provider_scripts_one_hermes_terminal_call(
+    streaming: bool,
+) -> None:
+    with DryLaunchProvider(
+        model=_MODEL,
+        route_prefix="/v1",
+        protocol=ProviderProtocol.OPENAI_CHAT_COMPLETIONS,
+        tool_smoke=True,
+    ) as provider:
+        parsed = urlsplit(provider.base_url)
+        headers = {
+            "Authorization": f"Bearer {DRY_LAUNCH_API_KEY}",
+            "Content-Type": "application/json",
+        }
+        first_request = {
+            "messages": [{"content": "brief", "role": "user"}],
+            "model": _MODEL,
+            "stream": streaming,
+            "tools": [{"function": {"name": "terminal"}, "type": "function"}],
+        }
+        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+        connection.request(
+            "POST",
+            "/v1/chat/completions",
+            body=json.dumps(first_request),
+            headers=headers,
+        )
+        first = connection.getresponse().read()
+        connection.close()
+
+        second_request = {
+            **first_request,
+            "messages": [
+                first_request["messages"][0],
+                {
+                    "content": None,
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "function": {
+                                "arguments": json.dumps(
+                                    {"command": HERMES_TOOL_SMOKE_COMMAND}
+                                ),
+                                "name": "terminal",
+                            },
+                            "id": "call_functional_v1_smoke",
+                            "type": "function",
+                        }
+                    ],
+                },
+                {
+                    "content": "{\"exit_code\":0,\"error\":null}",
+                    "role": "tool",
+                    "tool_call_id": "call_functional_v1_smoke",
+                },
+            ],
+        }
+        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+        connection.request(
+            "POST",
+            "/v1/chat/completions",
+            body=json.dumps(second_request),
+            headers=headers,
+        )
+        second = connection.getresponse().read()
+        connection.close()
+
+    first_value = json.loads(first.split(b"\n", 1)[0][6:] if streaming else first)
+    choice = first_value["choices"][0]
+    message = choice["delta"] if streaming else choice["message"]
+    arguments = json.loads(message["tool_calls"][0]["function"]["arguments"])
+    assert arguments == {"command": HERMES_TOOL_SMOKE_COMMAND}
+    assert choice["finish_reason"] == (None if streaming else "tool_calls")
+    assert b'\"finish_reason\":\"tool_calls\"' in first
+    assert DRY_LAUNCH_RESPONSE.encode() in second
+    assert b'\"finish_reason\":\"stop\"' in second
+
+
+def test_hermes_smoke_command_changes_only_the_target(tmp_path: Path) -> None:
+    target = tmp_path / "sales_by_genre.py"
+    target.write_text("print('baseline')\n", encoding="utf-8")
+    command = HERMES_TOOL_SMOKE_COMMAND.replace(
+        "/workspace/repository", str(tmp_path)
+    )
+
+    completed = subprocess.run(
+        ["bash", "-c", command],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert [
+        path.relative_to(tmp_path) for path in sorted(tmp_path.rglob("*")) if path.is_file()
+    ] == [Path("sales_by_genre.py")]
+    assert "# model-benchmark tool smoke" in target.read_text(encoding="utf-8")
+
 def test_service_dry_launch_uses_no_real_provider_credential(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -741,10 +841,18 @@ def test_service_dry_launch_uses_no_real_provider_credential(
     class _LocalProvider:
         base_url = "http://127.0.0.1:12345/v1"
 
-        def __init__(self, *, model: str, protocol: object, route_prefix: str) -> None:
+        def __init__(
+            self,
+            *,
+            model: str,
+            protocol: object,
+            route_prefix: str,
+            tool_smoke: bool,
+        ) -> None:
             assert model == _MODEL
             assert getattr(protocol, "value", None) == "openai-chat-completions"
             assert route_prefix == "/v1"
+            assert tool_smoke is False
 
         def __enter__(self) -> _LocalProvider:
             return self

@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import shutil
+import sqlite3
 import sys
 import urllib.error
 import urllib.request
@@ -30,9 +31,11 @@ from model_benchmark.declarations.scenario_locks import schema_root_path
 from model_benchmark.declarations.schemas import SchemaRegistry, SchemaValidationError
 from model_benchmark.runtime.dry_launch_provider import (
     DRY_LAUNCH_RESPONSE,
+    HERMES_TOOL_SMOKE_MARKER,
 )
 from model_benchmark.runtime.execution import (
     CELL_SCHEDULE,
+    FunctionalV1Coordinator,
     HarborCellExecutor,
     NativeFunctionalV1Runtime,
     _check_pricing_window,
@@ -44,16 +47,22 @@ from model_benchmark.runtime.execution import (
     _tree_digest,
     _utc_now,
     _write_run_provenance,
-    FunctionalV1Coordinator,
 )
 from model_benchmark.runtime.functional_v1 import FunctionalV1Home, _immutable_write
-
 
 _SCHEMA_NAME = "model-benchmark/functional-v1-dry-launch-qualification"
 _SCHEMAS = SchemaRegistry(schema_root_path())
 _CATALOG_URL = "https://models.dev/api.json"
 _PROVIDER_ID = "opencode-go"
 _REFERENCE_MODEL = "deepseek-v4-flash"
+_TOOL_SMOKE_CONDITIONS = frozenset({"hermes", "raw-api"})
+_TOOL_SMOKE_SCENARIO = str(CELL_SCHEDULE[0]["scenario"])
+_TOOL_SMOKE_SCHEDULE = tuple(
+    cell
+    for cell in CELL_SCHEDULE
+    if cell["scenario"] == _TOOL_SMOKE_SCENARIO
+    and cell["condition"] in _TOOL_SMOKE_CONDITIONS
+)
 _LINK_NAME = re.compile(r"^[a-zA-Z0-9_.-]+$")
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 _RESULT_BUNDLE = re.compile(r"^result-bundle:sha256:[0-9a-f]{64}$")
@@ -470,6 +479,172 @@ def _bundle_cell_record(
     }
 
 
+def _json_object(path: Path, label: str) -> dict[str, object]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise DryLaunchQualificationError(f"{label} is missing or invalid") from error
+    if not isinstance(value, dict):
+        raise DryLaunchQualificationError(f"{label} is not an object")
+    return value
+
+
+def _successful_hermes_terminal_call(database: Path) -> bool:
+    try:
+        with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
+            rows = connection.execute(
+                "SELECT content FROM messages "
+                "WHERE role = 'tool' AND tool_name = 'terminal'"
+            ).fetchall()
+    except (OSError, sqlite3.Error):
+        return False
+    for row in rows:
+        try:
+            value = json.loads(row[0])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if (
+            isinstance(value, dict)
+            and value.get("exit_code") == 0
+            and value.get("error") is None
+        ):
+            return True
+    return False
+
+
+def _tool_smoke_cell(
+    workspace_root: Path, cell: Mapping[str, object]
+) -> dict[str, object]:
+    record = _bundle_cell_record(workspace_root, cell)
+    cell_id = str(cell["cell_id"])
+    condition = str(cell["condition"])
+    bundle = workspace_root / "cells" / cell_id / "bundle"
+    capture = _json_object(bundle / "capture/capture.json", f"{cell_id} capture")
+    patch = (bundle / "capture/submission.patch").read_text(
+        encoding="utf-8", errors="strict"
+    )
+    if (
+        capture.get("kind") != "patch"
+        or not isinstance(capture.get("file_count"), int)
+        or int(capture["file_count"]) < 1
+        or not patch
+    ):
+        raise DryLaunchQualificationError(
+            f"{cell_id} did not produce a non-no-op accepted Submission"
+        )
+
+    checks: list[str]
+    if condition == "hermes":
+        database = bundle / "diagnostics/agent/home/.hermes/state.db"
+        if (
+            HERMES_TOOL_SMOKE_MARKER not in patch
+            or not _successful_hermes_terminal_call(database)
+        ):
+            raise DryLaunchQualificationError(
+                f"{cell_id} did not complete the scripted read/edit/execute tool call"
+            )
+        checks = ["terminal-exit-zero", "marker-in-submission"]
+    elif condition == "raw-api":
+        delivery = _json_object(
+            bundle
+            / "diagnostics/agent/home/.model-benchmark/raw-api-delivery.json",
+            f"{cell_id} Raw API delivery",
+        )
+        if (
+            delivery.get("outcome") != "ready-for-capture"
+            or delivery.get("reason_code") != "materialized"
+        ):
+            raise DryLaunchQualificationError(
+                f"{cell_id} did not materialize the provider replacement"
+            )
+        checks = ["replacement-materialized", "non-no-op-submission"]
+    else:
+        raise DryLaunchQualificationError(f"unexpected smoke condition: {condition}")
+    return {**record, "checks": checks, "submission_kind": "patch"}
+
+
+def execute_tool_smoke(
+    reference_manifest_path: Path,
+    *,
+    home_path: Path,
+    output_path: Path,
+    worker_uplink: str,
+) -> dict[str, object]:
+    reference = FunctionalV1Manifest.load(reference_manifest_path.resolve())
+    _check_pricing_window(reference)
+    if _link_state(worker_uplink) != "down":
+        raise DryLaunchQualificationError(
+            "worker uplink must remain down during tool smoke"
+        )
+
+    home = FunctionalV1Home(home_path.resolve())
+    runtime = NativeFunctionalV1Runtime(home)
+    workspace = None
+    projection = None
+    executor = None
+    try:
+        with home.coordinator_lease():
+            projection = runtime._preflight(
+                reference, require_provider_credential=False
+            )
+            workspace = home.create_workspace(reference)
+            inventory = _load_inventory(home, reference)
+            _write_run_provenance(workspace, projection, inventory)
+            executor = HarborCellExecutor(
+                reference,
+                inventory,
+                projection.packages,
+                workspace,
+                dry_launch=True,
+                tool_smoke=True,
+            )
+            outcomes = FunctionalV1Coordinator(workspace, executor).execute(
+                _TOOL_SMOKE_SCHEDULE
+            )
+            if len(outcomes) != len(_TOOL_SMOKE_SCHEDULE):
+                raise DryLaunchQualificationError(
+                    "tool smoke did not execute both target cells"
+                )
+            _cleanup_owned(workspace.run_id)
+            runtime._drain_cell_evidence(workspace, _TOOL_SMOKE_SCHEDULE)
+            cells = [
+                _tool_smoke_cell(workspace.root, cell)
+                for cell in _TOOL_SMOKE_SCHEDULE
+            ]
+            if _resource_inventory(workspace.run_id):
+                raise DryLaunchQualificationError(
+                    "tool-smoke Docker resources remain"
+                )
+            if _link_state(worker_uplink) != "down":
+                raise DryLaunchQualificationError(
+                    "worker uplink changed during tool smoke"
+                )
+            value = {
+                "cells": cells,
+                "external_cost_usd": "0",
+                "external_provider_requests": 0,
+                "manifest_identity": str(reference.identity),
+                "outcome": "passed",
+                "run_id": workspace.run_id,
+                "scenario": _TOOL_SMOKE_SCENARIO,
+                "worker_uplink": worker_uplink,
+            }
+            _immutable_write(
+                output_path.resolve(),
+                canonical_json_bytes(value),
+                allow_identical=False,
+            )
+            return value
+    finally:
+        if executor is not None:
+            executor.terminate_all()
+        if workspace is not None:
+            _cleanup_owned(workspace.run_id)
+            shutil.rmtree(workspace.root, ignore_errors=True)
+        if projection is not None:
+            _remove_sealed_tree(projection.temporary_root)
+
+
 def execute_qualification(
     reference_manifest_path: Path,
     manifest_paths: Sequence[Path],
@@ -781,6 +956,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     execute.add_argument("--draft", required=True, type=Path)
     execute.add_argument("--worker-uplink", default="mb-host0")
 
+    smoke = subparsers.add_parser("tool-smoke")
+    smoke.add_argument("reference", type=Path)
+    smoke.add_argument("--home", required=True, type=Path)
+    smoke.add_argument("--output", required=True, type=Path)
+    smoke.add_argument("--worker-uplink", default="mb-host0")
+
     seal = subparsers.add_parser("seal")
     seal.add_argument("--draft", required=True, type=Path)
     seal.add_argument("--output", required=True, type=Path)
@@ -813,6 +994,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "cells": len(value["cells"]),
                 "draft": str(arguments.draft),
                 "outcome": "executed",
+            }
+        elif arguments.command == "tool-smoke":
+            value = execute_tool_smoke(
+                arguments.reference,
+                home_path=arguments.home,
+                output_path=arguments.output,
+                worker_uplink=arguments.worker_uplink,
+            )
+            result = {
+                "cells": len(value["cells"]),
+                "outcome": value["outcome"],
+                "output": str(arguments.output),
             }
         elif arguments.command == "seal":
             identity = seal_qualification(

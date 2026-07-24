@@ -13,10 +13,9 @@ from model_benchmark.declarations.provider_routes import (
     parse_provider_protocol,
     provider_protocol_spec,
 )
-
 from model_benchmark.runtime.credential_proxy import (
-    PROVIDER_API_KEY_ENV,
     PRICING_TIERS_ENV,
+    PROVIDER_API_KEY_ENV,
     TRIAL_PROXY_TOKEN_ENV,
     CredentialProxy,
     CredentialProxyConfig,
@@ -26,6 +25,7 @@ from model_benchmark.runtime.credential_proxy import (
 from model_benchmark.runtime.dry_launch_provider import (
     DRY_LAUNCH_API_KEY,
     DRY_LAUNCH_ENV,
+    DRY_LAUNCH_TOOL_SMOKE_ENV,
     DryLaunchProvider,
 )
 
@@ -121,8 +121,13 @@ def main() -> int:
         signal.signal(selected, lambda _signum, _frame: stop.set())
 
     dry_launch = os.environ.get(DRY_LAUNCH_ENV)
+    tool_smoke = os.environ.get(DRY_LAUNCH_TOOL_SMOKE_ENV)
     if dry_launch not in {None, "1"}:
         raise ValueError(f"{DRY_LAUNCH_ENV} must be absent or 1")
+    if tool_smoke not in {None, "1"}:
+        raise ValueError(f"{DRY_LAUNCH_TOOL_SMOKE_ENV} must be absent or 1")
+    if tool_smoke is not None and dry_launch is None:
+        raise ValueError(f"{DRY_LAUNCH_TOOL_SMOKE_ENV} requires {DRY_LAUNCH_ENV}=1")
     upstream_base_url = os.environ["MODEL_BENCHMARK_PROVIDER_BASE_URL"]
     if dry_launch is None:
         return _serve(
@@ -136,6 +141,7 @@ def main() -> int:
         model=os.environ["MODEL_BENCHMARK_PROVIDER_MODEL"],
         protocol=parse_provider_protocol(os.environ[PROVIDER_PROTOCOL_ENV]),
         route_prefix=parsed.path,
+        tool_smoke=tool_smoke == "1",
     ) as provider:
         return _serve(
             stop,
