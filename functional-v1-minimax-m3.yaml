@@ -20,9 +20,9 @@ provider:
     effective_from_utc: "2026-07-22T00:00:00Z"
     effective_until_utc: "2026-09-01T00:00:00Z"
     source_url: https://models.dev/api.json
-    source_snapshot_sha256: sha256:c50ea37f8d7ac1b667e8e488743d059749fca6108b673b4434035418249e421d
-    retrieved_at_utc: "2026-07-23T21:27:46Z"
-    identity: pricing-record:sha256:c4b857a935478f15d2409884e93e4dfd423848e215477aeb3b24cd7b8d36f4ff
+    source_snapshot_sha256: sha256:a078d0a997386355f5f4798cba696092bc6ed03ddcc77efea29bc13b6fedb0c7
+    retrieved_at_utc: "2026-07-24T08:52:41Z"
+    identity: pricing-record:sha256:6a40b55168572a658911a24ac17538a256fb87b5c5fa0a8f03f8bb8248088f6d
 
 limits:
   requests_per_trial: 64

@@ -17,11 +17,11 @@ def test_published_hy3_manifest_loads_with_sealed_projection() -> None:
 
     assert str(manifest.identity) == (
         "functional-v1-manifest:sha256:"
-        "3045e3c17f4eb7d705e884e0d61bd63d3ad8b9cdde7bbe261fe30756f42f7948"
+        "f39176396e5651024067337c8d72f87c65f63c6e8ed66c1d4a1c6651080dc414"
     )
     assert str(manifest.resolved_identity) == (
         "resolved-v1-manifest:sha256:"
-        "100b7f57fe012559c01200401bd58993629f3abed0d7b67ff95e0e85e7d5d9bf"
+        "3da6cc94f6e51fd260f6bb769ca302358aaa624d0e182ef4fac7e027bf81be12"
     )
     assert manifest.identity_value["provider"] == {
         "base_url": "https://opencode.ai/zen/go/v1",
@@ -41,12 +41,12 @@ def test_published_hy3_manifest_loads_with_sealed_projection() -> None:
             "source_url": "https://models.dev/api.json",
             "source_snapshot_sha256": (
                 "sha256:"
-                "c50ea37f8d7ac1b667e8e488743d059749fca6108b673b4434035418249e421d"
+                "a078d0a997386355f5f4798cba696092bc6ed03ddcc77efea29bc13b6fedb0c7"
             ),
-            "retrieved_at_utc": "2026-07-23T21:27:46Z",
+            "retrieved_at_utc": "2026-07-24T08:52:41Z",
             "identity": (
                 "pricing-record:sha256:"
-                "7ef79d1c1b4d392168572d0f7ebd7b10e624a64e371d813aca7ffe15e8dbce84"
+                "121c3f9f7220d4025e7742d08fa674190fac892824dfbb99d0d66b5699044ad8"
             ),
         },
     }
