@@ -745,11 +745,11 @@ class FunctionalV1Manifest:
         if (
             not isinstance(tokens, int)
             or isinstance(tokens, bool)
-            or not 1 <= tokens <= 500_000
+            or not 1 <= tokens <= 600_000
         ):
             _reject(
                 "invalid-token-threshold",
-                "provider_tokens_per_trial must be between 1 and 500000",
+                "provider_tokens_per_trial must be between 1 and 600000",
             )
         _validate_cost(limits["stop_after_cost_usd_per_trial"])
         execution = _strict_object(

@@ -4,10 +4,10 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
-
 
 _UNQUALIFIED_EXIT = 78
 _PROVIDER_ID = "model-benchmark-proxy"
@@ -30,6 +30,52 @@ _STOCK_LOADER_IDENTITY = (
 _STOCK_LOADER_BYTES = 225_672
 _RELOCATED_PYTHON_PATH = "/mb-runtime/python"
 _RELOCATED_LOADER_PATH = "/mb-runtime/ld.so"
+_RELOCATED_PYTHON_LAUNCHER_PATH = "/mb-runtime/python-launcher"
+_RUNTIME_CANARY_OUTPUT = b"hermes-runtime-ok\n"
+_RUNTIME_CANARY_CODE = f"""
+import os
+import subprocess
+import sys
+import tempfile
+
+runtime_names = ("LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH")
+if sys.executable != {_RELOCATED_PYTHON_LAUNCHER_PATH!r}:
+    raise SystemExit(70)
+if any(name in os.environ for name in runtime_names):
+    raise SystemExit(71)
+with tempfile.TemporaryDirectory() as root:
+    path = os.path.join(root, "canary")
+    with open(path, "w", encoding="utf-8") as target:
+        target.write("write-ok")
+    with open(path, encoding="utf-8") as source:
+        if source.read() != "write-ok":
+            raise SystemExit(72)
+native = subprocess.run(
+    ["/bin/sh", "-c", "printf native-ok"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    check=False,
+)
+if native.returncode != 0 or native.stdout != b"native-ok" or native.stderr:
+    raise SystemExit(73)
+nested = subprocess.run(
+    [
+        sys.executable,
+        "-c",
+        "import os,sys; assert sys.executable == "
+        + repr({_RELOCATED_PYTHON_LAUNCHER_PATH!r})
+        + "; assert not any(name in os.environ for name in "
+        + repr(runtime_names)
+        + "); print('python-ok')",
+    ],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    check=False,
+)
+if nested.returncode != 0 or nested.stdout != b"python-ok\\n" or nested.stderr:
+    raise SystemExit(74)
+print("hermes-runtime-ok")
+"""
 
 
 def _digest(path: Path) -> str:
@@ -79,6 +125,14 @@ def relocation_contract() -> dict[str, object]:
             "source_bytes": _STOCK_PYTHON_BYTES,
             "runtime_path": _RELOCATED_PYTHON_PATH,
         },
+        "launcher": {
+            "runtime_path": _RELOCATED_PYTHON_LAUNCHER_PATH,
+            "library_paths": [
+                "/opt/model-benchmark-condition/lib/x86_64-linux-gnu",
+                "/opt/model-benchmark-condition/usr/lib/x86_64-linux-gnu",
+                "/opt/model-benchmark-condition/usr/local/lib",
+            ],
+        },
     }
 
 
@@ -107,6 +161,39 @@ def _publish_exclusive(path: Path, data: bytes) -> None:
         raise OSError("relocated Hermes runtime failed read-back verification")
 
 
+def _python_launcher_bytes(mounted_root: Path) -> bytes:
+    mounted_hermes = mounted_root / "opt/hermes"
+    library_path = ":".join(
+        str(path)
+        for path in (
+            mounted_root / "lib/x86_64-linux-gnu",
+            mounted_root / "usr/lib/x86_64-linux-gnu",
+            mounted_root / "usr/local/lib",
+        )
+    )
+    python_path = ":".join(
+        (
+            str(mounted_root / "opt/model-benchmark-runtime/model_benchmark/runtime"),
+            str(mounted_hermes),
+            str(mounted_hermes / ".venv/lib/python3.13/site-packages"),
+            str(mounted_root / "opt/model-benchmark-runtime"),
+        )
+    )
+    assignments = {
+        "PYTHONHOME": str(mounted_root / "usr"),
+        "PYTHONPATH": python_path,
+    }
+    exports = "".join(
+        f"export {name}={shlex.quote(value)}\n" for name, value in assignments.items()
+    )
+    command = (
+        f"exec {shlex.quote(_RELOCATED_LOADER_PATH)} "
+        f"--library-path {shlex.quote(library_path)} "
+        f"{shlex.quote(_RELOCATED_PYTHON_PATH)} \"$@\"\n"
+    )
+    return f"#!/bin/sh\n{exports}{command}".encode("ascii")
+
+
 def _materialize_relocated_python(
     mounted_root: Path,
 ) -> tuple[Path, tuple[Path, ...]]:
@@ -129,17 +216,39 @@ def _materialize_relocated_python(
     relocated_python = python_bytes.replace(before, after.ljust(len(before), b"\0"))
     python_path = Path(_RELOCATED_PYTHON_PATH)
     loader_path = Path(_RELOCATED_LOADER_PATH)
+    launcher_path = Path(_RELOCATED_PYTHON_LAUNCHER_PATH)
+    launcher_bytes = _python_launcher_bytes(mounted_root)
     published: list[Path] = []
     try:
         _publish_exclusive(loader_path, loader_bytes)
         published.append(loader_path)
         _publish_exclusive(python_path, relocated_python)
         published.append(python_path)
+        _publish_exclusive(launcher_path, launcher_bytes)
+        published.append(launcher_path)
     except BaseException:
         for path in reversed(published):
             path.unlink(missing_ok=True)
         raise
-    return python_path, (python_path, loader_path)
+    return launcher_path, (launcher_path, python_path, loader_path)
+
+
+def _verify_runtime_isolation(
+    launcher: Path, environment: dict[str, str], cwd: Path
+) -> None:
+    completed = subprocess.run(
+        [str(launcher), "-c", _RUNTIME_CANARY_CODE],
+        cwd=cwd,
+        env=environment,
+        capture_output=True,
+        check=False,
+    )
+    if (
+        completed.returncode != 0
+        or completed.stdout != _RUNTIME_CANARY_OUTPUT
+        or completed.stderr
+    ):
+        raise OSError("Hermes runtime isolation canary failed")
 
 
 def _valid_usage(path: Path, model: str) -> bool:
@@ -183,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         protocol = os.environ[_PROVIDER_PROTOCOL_ENV]
         evidence = home / ".model-benchmark"
         evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
-        python, relocated_paths = _materialize_relocated_python(mounted_root)
+        launcher, relocated_paths = _materialize_relocated_python(mounted_root)
         hermes_home = home / ".hermes"
         hermes_home.mkdir(mode=0o700, parents=True, exist_ok=True)
         config = json.dumps(
@@ -216,14 +325,6 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(delivery, separators=(",", ":"), sort_keys=True),
             encoding="utf-8",
         )
-        library_path = ":".join(
-            str(path)
-            for path in (
-                mounted_root / "lib/x86_64-linux-gnu",
-                mounted_root / "usr/lib/x86_64-linux-gnu",
-                mounted_root / "usr/local/lib",
-            )
-        )
         environment = {
             **os.environ,
             "HERMES_DISABLE_LAZY_INSTALLS": "1",
@@ -232,26 +333,18 @@ def main(argv: list[str] | None = None) -> int:
             "HERMES_INFERENCE_PROVIDER": _PROVIDER_ARGUMENT,
             "HERMES_TUI_DIR": str(mounted_hermes / "ui-tui"),
             "HERMES_WEB_DIST": str(mounted_hermes / "hermes_cli/web_dist"),
-            "LD_LIBRARY_PATH": library_path,
-            "PATH": (
-                f"{mounted_hermes / 'bin'}:{mounted_hermes / '.venv/bin'}:"
-                f"{os.environ.get('PATH', '')}"
-            ),
+            "PATH": os.environ.get("PATH", ""),
             "PLAYWRIGHT_BROWSERS_PATH": str(mounted_hermes / ".playwright"),
-            "PYTHONHOME": str(mounted_root / "usr"),
-            "PYTHONPATH": ":".join(
-                (
-                    str(mounted_hermes),
-                    str(mounted_hermes / ".venv/lib/python3.13/site-packages"),
-                    str(mounted_root / "opt/model-benchmark-runtime"),
-                )
-            ),
         }
         environment.pop("ANTHROPIC_API_KEY", None)
         environment.pop("ANTHROPIC_AUTH_TOKEN", None)
+        environment.pop("LD_LIBRARY_PATH", None)
+        environment.pop("PYTHONHOME", None)
+        environment.pop("PYTHONPATH", None)
+        _verify_runtime_isolation(launcher, environment, Path.cwd())
         completed = subprocess.run(
             [
-                str(python),
+                str(launcher),
                 str(real),
                 "--ignore-rules",
                 "-z",
@@ -265,8 +358,7 @@ def main(argv: list[str] | None = None) -> int:
             ],
             cwd=Path.cwd(),
             env=environment,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             check=False,
         )
         sys.stdout.buffer.write(completed.stdout)

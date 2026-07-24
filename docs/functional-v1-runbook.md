@@ -138,6 +138,27 @@ uplink. The command fails rather than overwrite prior evidence. Any source, lock
 pricing, worker, or qualification change invalidates the record and requires a fresh output
 path. No provider key is read and no paid Trial is run.
 
+When a prior qualification already exists, preserve it and seal the changed candidate under
+fresh paths. Pass the resulting output to the Campaign coordinator:
+
+```sh
+QUALIFICATION_TAG="$(date -u +%Y%m%dT%H%M%SZ)"
+QUALIFICATION_HOME="$PWD/.model-benchmark-dry-launch-$QUALIFICATION_TAG"
+QUALIFICATION_OUTPUT="$PWD/artifacts/qualification/functional-v1/dry-launch-qualification-$QUALIFICATION_TAG.json"
+test ! -e "$QUALIFICATION_HOME"
+test ! -e "$QUALIFICATION_OUTPUT"
+MODEL_BENCHMARK_QUALIFICATION_HOME="$QUALIFICATION_HOME" \
+MODEL_BENCHMARK_QUALIFICATION_OUTPUT="$QUALIFICATION_OUTPUT" \
+  scripts/qualify-functional-v1-dry-launch
+
+CAMPAIGN_ID="$(date -u +%Y%m%dT%H%M%SZ)"
+CAMPAIGN_HOME="$PWD/.model-benchmark-paid-campaign-$CAMPAIGN_ID"
+test ! -e "$CAMPAIGN_HOME"
+
+scripts/run-functional-v1-campaign --home "$CAMPAIGN_HOME" \
+  --qualification "$QUALIFICATION_OUTPUT"
+```
+
 ### Integrated three-model paid Campaign
 
 The integrated Campaign always starts from a new Functional V1 Home and creates exactly
@@ -165,9 +186,9 @@ duplicate, or out-of-order Runs and emits canonical JSON status before every act
 point it at a legacy 12-cell home. Preserve legacy evidence in place or move the complete
 home to an archival path; never merge its records into the fresh Campaign Home.
 
-The aggregate Campaign ceiling is $25. Before starting each model, the coordinator combines
-sealed prior spend with that model's full qualified worst-case Run bound: $5.64032 for
-DeepSeek, $4.64736 for Hy3, and $21.8331648 for MiniMax. It blocks before launch when the
+The aggregate Campaign ceiling is $52. Before starting each model, the coordinator combines
+sealed prior spend with that model's full qualified worst-case Run bound: $6.64832 for
+DeepSeek, $6.73536 for Hy3, and $37.6731648 for MiniMax. It blocks before launch when the
 remaining ceiling cannot cover the next bound. An infrastructure-invalid Run also blocks;
 after reviewing its evidence, authorize exactly one replacement explicitly:
 
@@ -225,7 +246,71 @@ MODEL_BENCHMARK_HOME="$MINIMAX_HOME" \
 Each command includes OMP, OpenCode, Hermes, and the Raw API Baseline across all four
 Scenarios. Raw API is a comparison condition, not a fourth model, and has no separate Run
 command. These standalone commands enforce each manifest's per-Trial limits but not the
-three-model $25 aggregate Campaign ceiling.
+three-model $52 aggregate Campaign ceiling.
+
+### Continue to later models after one Run fails
+
+The integrated Campaign stops on an infrastructure-invalid model by design. For diagnostic
+coverage when every model must be attempted regardless of an earlier model's exit status,
+run each model in a separate fresh Home and aggregate only the operator notifications:
+
+```sh
+#!/usr/bin/env bash
+set -u
+
+BATCH_TAG="$(date -u +%Y%m%dT%H%M%SZ)"
+BATCH_ROOT="$PWD/.model-benchmark-diagnostic-batch-$BATCH_TAG"
+failures=0
+
+run_model() {
+  local name="$1"
+  local manifest="$2"
+  local home="$BATCH_ROOT/$name"
+
+  if [[ -e "$home" ]]; then
+    printf 'FAIL: %s — Home already exists: %s\n' "$name" "$home" >&2
+    failures=$((failures + 1))
+    return
+  fi
+
+  if MODEL_BENCHMARK_MANIFEST="$PWD/$manifest" \
+     MODEL_BENCHMARK_HOME="$home" \
+     scripts/run-functional-v1; then
+    printf 'PASS: %s — %s\n' "$name" "$home"
+  else
+    printf 'FAIL: %s — inspect %s\n' "$name" "$home" >&2
+    failures=$((failures + 1))
+  fi
+}
+
+run_model deepseek functional-v1-manifest.yaml
+run_model hy3 functional-v1-hy3.yaml
+run_model minimax functional-v1-minimax-m3.yaml
+
+printf 'Diagnostic batch completed with %d failed model Run(s).\n' "$failures"
+(( failures == 0 ))
+```
+
+Do not add `set -e`: continuing after a model exits nonzero is the purpose of this diagnostic
+batch. Every valid or invalid Run Record remains sealed in its model Home. This is not one
+Campaign, does not enforce the aggregate $52 Campaign ceiling, and cannot make a partial Run
+valid. A shared provider fault may still stop later cells within the affected model Run.
+
+### Run only a missing MiniMax model
+
+After a Campaign stops before MiniMax, execute MiniMax as a separate fresh diagnostic Run:
+
+```sh
+RUN_TAG="$(date -u +%Y%m%dT%H%M%SZ)"
+MINIMAX_HOME="$PWD/.model-benchmark-minimax-$RUN_TAG"
+test ! -e "$MINIMAX_HOME"
+MODEL_BENCHMARK_MANIFEST="$PWD/functional-v1-minimax-m3.yaml" \
+MODEL_BENCHMARK_HOME="$MINIMAX_HOME" \
+  scripts/run-functional-v1
+```
+
+Retain the printed Run ID and `MINIMAX_HOME`. This Run is independently inspectable but does
+not repair or continue the earlier failed Campaign.
 
 To add a different model or provider route:
 
@@ -252,8 +337,8 @@ EOF
    window must cover the run date. Manifest load rejects any drift
    (`pricing-record-mismatch`).
 3. Run section 2 against the new manifest. Limits are manifest-bound: 64 requests,
-   375,000 tokens, $5.00 stop-after-cost, and 1800 s per Trial in every committed
-   manifests. Provider-token use above 250,000 emits an advisory warning in inspect and
+   600,000 tokens, $5.00 stop-after-cost, and 1800 s per Trial in every committed
+   manifest. Provider-token use above 400,000 emits an advisory warning in inspect and
    every derived report without changing cell validity.
 
 If the provider reports no monetary cost (flat-rate plans), enforcement and totals use
@@ -284,6 +369,37 @@ Windows-oriented); they are not part of the sealed V1 protocol.
   re-verifies record and bundle digests on every read.
 - After completion nothing Run-owned remains: no containers, networks, volumes, or
   `/tmp` scratch. `docker ps --all` / `docker network ls` should show only defaults.
+
+### Replace one infrastructure-invalid diagnostic Run
+
+A sealed infrastructure-invalid Run Record is immutable evidence: never delete, rewrite, or
+resume it. To repeat exactly one model in the same Functional V1 Home, run the same manifest
+again. The replacement receives a fresh Run ID:
+
+```sh
+HOME="$PWD/.model-benchmark"
+MANIFEST="$PWD/functional-v1-hy3.yaml"
+MODEL_BENCHMARK_MANIFEST="$MANIFEST" MODEL_BENCHMARK_HOME="$HOME" \
+  scripts/run-functional-v1
+uv run --frozen model-benchmark --home "$HOME" --json inspect <REPLACEMENT_RUN_ID>
+```
+
+Require the replacement inspection to report `outcome: complete`, `state: complete`, and
+`validity: valid`. Then pass only the intended complete, valid records to reporting; the
+zero-argument generator still discovers the preserved invalid record and therefore fails
+closed:
+
+```sh
+scripts/generate-functional-v1-results \
+  "$HOME/runs/<VALID_RUN_ID_1>/run-record.json" \
+  "$HOME/runs/<REPLACEMENT_RUN_ID>/run-record.json" \
+  "$HOME/runs/<VALID_RUN_ID_2>/run-record.json" \
+  --output "$HOME/reports"
+```
+
+This is a diagnostic repetition plus explicit record selection. It does not repair an
+integrated Campaign whose coordinator reports invalid run order, and the excluded invalid
+record is never converted into a model failure.
 
 ## 6. Generate results and dashboards
 

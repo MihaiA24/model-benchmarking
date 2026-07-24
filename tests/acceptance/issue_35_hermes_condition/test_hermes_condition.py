@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -14,17 +15,17 @@ from typing import Any
 import pytest
 
 import model_benchmark.runtime.hermes as hermes_runtime
-import model_benchmark.runtime.hermes_launch as hermes_launch
 import model_benchmark.runtime.hermes_mounted_launch as mounted_launch
 from model_benchmark.declarations.canonical import (
     canonical_json_bytes,
     load_canonical_json,
 )
 from model_benchmark.declarations.identities import DigestKind, TypedDigest
+from model_benchmark.runtime import hermes_launch
 from model_benchmark.runtime.conditions import (
     ConditionAdapterError,
-    ConditionRunRequest,
     ConditionRunner,
+    ConditionRunRequest,
 )
 from model_benchmark.runtime.credential_proxy import (
     CredentialProxy,
@@ -49,7 +50,6 @@ from model_benchmark.runtime.hermes import (
     provision_hermes,
     sealed_hermes_process,
 )
-
 
 _REAL_KEY = "provider-secret-value"
 _MODEL = "locked/model"
@@ -721,6 +721,7 @@ def _mounted_launch_fixture(
     suffix = hashlib.sha256(str(tmp_path).encode()).hexdigest()[:8]
     relocated_python = Path(f"/tmp/mbp-{suffix}")
     relocated_loader = Path(f"/tmp/mbl-{suffix}")
+    relocated_launcher = Path(f"/tmp/mbx-{suffix}")
     monkeypatch.setattr(mounted_launch, "_STOCK_PYTHON_BYTES", len(python_bytes))
     monkeypatch.setattr(
         mounted_launch, "_STOCK_PYTHON_IDENTITY", mounted_launch._identity(python_bytes)
@@ -731,6 +732,9 @@ def _mounted_launch_fixture(
     )
     monkeypatch.setattr(mounted_launch, "_RELOCATED_PYTHON_PATH", str(relocated_python))
     monkeypatch.setattr(mounted_launch, "_RELOCATED_LOADER_PATH", str(relocated_loader))
+    monkeypatch.setattr(
+        mounted_launch, "_RELOCATED_PYTHON_LAUNCHER_PATH", str(relocated_launcher)
+    )
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -765,6 +769,7 @@ def _mounted_launch_fixture(
         "python_source": python_source,
         "relocated_loader": relocated_loader,
         "relocated_python": relocated_python,
+        "relocated_launcher": relocated_launcher,
     }
     return mounted_launch._digest(shim), home, captured
 
@@ -777,12 +782,25 @@ def _fake_hermes_run(
     def run(
         arguments: list[str], *, cwd: Path, env: dict[str, str], **_: Any
     ) -> subprocess.CompletedProcess[bytes]:
+        if arguments[1:2] == ["-c"]:
+            compile(arguments[2], "<hermes-runtime-canary>", "exec")
+            captured["canary_arguments"] = arguments
+            captured["canary_env"] = env
+            return subprocess.CompletedProcess(
+                arguments,
+                0,
+                stdout=mounted_launch._RUNTIME_CANARY_OUTPUT,
+                stderr=b"",
+            )
         captured["arguments"] = arguments
         captured["env"] = env
-        python_path = Path(arguments[0])
+        launcher_path = Path(arguments[0])
+        python_path = captured["relocated_python"]
         loader_path = Path(mounted_launch._RELOCATED_LOADER_PATH)
+        captured["published_launcher"] = launcher_path.read_bytes()
         captured["published_python"] = python_path.read_bytes()
         captured["published_loader"] = loader_path.read_bytes()
+        captured["published_launcher_mode"] = stat.S_IMODE(launcher_path.stat().st_mode)
         captured["published_python_mode"] = stat.S_IMODE(python_path.stat().st_mode)
         captured["published_loader_mode"] = stat.S_IMODE(loader_path.stat().st_mode)
         usage_path = Path(arguments[arguments.index("--usage-file") + 1])
@@ -823,32 +841,35 @@ def test_mounted_launch_pins_the_hermes_environment_contract(
     mount = tmp_path / _MOUNT_PREFIX.lstrip("/")
     hermes_root = mount / "opt/hermes"
     environment = captured["env"]
-    assert environment["PYTHONPATH"] == ":".join(
-        (
-            str(hermes_root),
-            str(hermes_root / ".venv/lib/python3.13/site-packages"),
-            str(mount / "opt/model-benchmark-runtime"),
-        )
-    )
-    assert environment["PYTHONHOME"] == str(mount / "usr")
+    assert environment["PATH"] == os.environ.get("PATH", "")
+    assert "PYTHONHOME" not in environment
+    assert "PYTHONPATH" not in environment
     assert environment["HERMES_DISABLE_LAZY_INSTALLS"] == "1"
     assert environment["HERMES_INFERENCE_MODEL"] == "locked/model"
     assert environment["HERMES_INFERENCE_PROVIDER"] == ("custom:model-benchmark-proxy")
     assert "MODEL_BENCHMARK_HERMES_CHILD_PYTHON" not in environment
     assert "MODEL_BENCHMARK_HERMES_TOOL_PATH" not in environment
+    assert "LD_LIBRARY_PATH" not in environment
+    assert captured["canary_arguments"][:2] == [
+        str(captured["relocated_launcher"]),
+        "-c",
+    ]
+    assert captured["canary_env"] == environment
     before = mounted_launch._STOCK_ELF_INTERPRETER.encode() + b"\0"
     after = mounted_launch._RELOCATED_LOADER_PATH.encode() + b"\0"
     assert captured["published_python"] == captured["python_bytes"].replace(
         before, after.ljust(len(before), b"\0")
     )
     assert captured["published_loader"] == captured["loader_bytes"]
+    assert captured["published_launcher"].startswith(b"#!/bin/sh\n")
+    assert captured["published_launcher_mode"] == 0o500
     assert captured["published_python_mode"] == 0o500
     assert captured["published_loader_mode"] == 0o500
     assert not captured["relocated_python"].exists()
     assert not captured["relocated_loader"].exists()
     arguments = captured["arguments"]
     assert arguments[:2] == [
-        str(captured["relocated_python"]),
+        str(captured["relocated_launcher"]),
         str(hermes_root / ".venv/bin/hermes"),
     ]
     assert "--bootstrap" not in arguments
@@ -869,6 +890,41 @@ def test_mounted_launch_pins_the_hermes_environment_contract(
     assert delivery["runtime_relocation"] == mounted_launch.relocation_contract()
 
 
+def test_hermes_python_bootstrap_scrubs_runtime_environment() -> None:
+    runtime_root = Path(mounted_launch.__file__).resolve().parent
+    source_root = runtime_root.parents[1]
+    environment = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join((str(runtime_root), str(source_root))),
+    }
+    script = """
+import json
+import os
+import sys
+os.environ["LD_LIBRARY_PATH"] = "runtime-libraries"
+os.environ["PYTHONHOME"] = "runtime-home"
+import sitecustomize
+print(json.dumps({"executable": sys.executable, "environment": {name: os.environ.get(name) for name in ("LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH")}}))
+"""
+
+    completed = subprocess.run(
+        [sys.executable, "-S", "-c", script],
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert json.loads(completed.stdout) == {
+        "executable": mounted_launch._RELOCATED_PYTHON_LAUNCHER_PATH,
+        "environment": {
+            "LD_LIBRARY_PATH": None,
+            "PYTHONHOME": None,
+            "PYTHONPATH": None,
+        },
+    }
+
+
 def test_mounted_launch_rejects_an_undeclared_mounted_python(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -881,6 +937,7 @@ def test_mounted_launch_rejects_an_undeclared_mounted_python(
     assert "arguments" not in captured
     assert not captured["relocated_python"].exists()
     assert not captured["relocated_loader"].exists()
+    assert not captured["relocated_launcher"].exists()
 
 
 def test_mounted_launch_rejects_an_invalid_usage_report(

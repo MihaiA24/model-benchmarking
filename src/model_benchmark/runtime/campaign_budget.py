@@ -19,7 +19,7 @@ from model_benchmark.runtime.functional_v1 import (
     FunctionalV1HomeError,
 )
 
-CAMPAIGN_CEILING_USD = Decimal("25.00")
+CAMPAIGN_CEILING_USD = Decimal("52.00")
 CAMPAIGN_MANIFESTS = (
     "functional-v1-manifest.yaml",
     "functional-v1-hy3.yaml",

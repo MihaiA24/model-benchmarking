@@ -68,6 +68,10 @@ _Avoid_: Run Ledger, mutable results database, reusable Trial workspace
 The immutable index of one Functional V1 invocation, binding its resolved inputs, terminal Trial-cell records, Result Bundle identities, and complete or incomplete terminal state. It is complete only when all 16 cells have one durable start, one valid terminal outcome, and one verified Result Bundle identity.
 _Avoid_: Run Ledger, mutable results database, statistical report
 
+**Functional V1 Diagnostic Dashboard**:
+A static, no-claims presentation derived from one or more complete, valid Functional V1 Run Records. Incomplete or invalid Run Records remain immutable evidence but are excluded from metrics rather than converted into model outcomes.
+_Avoid_: Leaderboard, production report, mutable results database
+
 **Run ID**:
 An opaque UUIDv7 locator assigned once to a Functional V1 invocation for managed-home lookup, resume, and inspection. It is not a benchmark-input or evidence identity.
 _Avoid_: Run Record identity, manifest digest, Trial ID

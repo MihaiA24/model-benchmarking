@@ -196,7 +196,7 @@ def test_manifest_rejects_pricing_with_missing_field(
         ("limits", "wall_time_seconds_per_trial", 3_600, "fixed-envelope-mismatch"),
         ("limits", "requests_per_trial", 65, "fixed-envelope-mismatch"),
         ("limits", "provider_tokens_per_trial", 0, "invalid-token-threshold"),
-        ("limits", "provider_tokens_per_trial", 500_001, "invalid-token-threshold"),
+        ("limits", "provider_tokens_per_trial", 600_001, "invalid-token-threshold"),
         ("limits", "stop_after_cost_usd_per_trial", "0.00", "invalid-cost-threshold"),
         ("limits", "stop_after_cost_usd_per_trial", "20.01", "invalid-cost-threshold"),
     ],
@@ -286,7 +286,7 @@ def test_published_template_has_the_exact_fixed_shape() -> None:
     }
     assert template["limits"] == {
         "requests_per_trial": 64,
-        "provider_tokens_per_trial": 375_000,
+        "provider_tokens_per_trial": 600_000,
         "stop_after_cost_usd_per_trial": "5.00",
         "wall_time_seconds_per_trial": 1_800,
         "cpu_cores_per_trial": 2,

@@ -42,7 +42,7 @@ _NUMERIC_ENDPOINTS = (
     ("provider_tokens", "count"),
     ("duration_seconds", "duration"),
 )
-PROVIDER_TOKENS_ADVISORY_THRESHOLD = 250_000
+PROVIDER_TOKENS_ADVISORY_THRESHOLD = 400_000
 PROVIDER_TOKENS_ADVISORY_CODE = "provider-token-advisory-threshold-exceeded"
 _RUN_RECORD_IDENTITY = re.compile(
     r"functional-v1-run-record:sha256:[0-9a-f]{64}"

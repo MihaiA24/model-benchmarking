@@ -8,7 +8,6 @@ from model_benchmark.declarations.functional_v1 import (
     FunctionalV1Manifest,
 )
 
-
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 _MANIFEST_PATH = _REPOSITORY_ROOT / "functional-v1-hy3.yaml"
 
@@ -18,11 +17,11 @@ def test_published_hy3_manifest_loads_with_sealed_projection() -> None:
 
     assert str(manifest.identity) == (
         "functional-v1-manifest:sha256:"
-        "91167523c3491e414d7be5330aedf147b04fdb108fa57969aaa332c5db60f6b3"
+        "a60a89a01d5a08b08530d506e9fc2fe35f88b1d9d8e892ac99a37bc803cca7ee"
     )
     assert str(manifest.resolved_identity) == (
         "resolved-v1-manifest:sha256:"
-        "316b8bae05815f3512d3419d389ccaae1bb62a878c671fbfdf752b87dc76d285"
+        "f8ee412586de11babee9aa755329717832c64874dd2505066c0bc963f91513a4"
     )
     assert manifest.identity_value["provider"] == {
         "base_url": "https://opencode.ai/zen/go/v1",
@@ -42,12 +41,12 @@ def test_published_hy3_manifest_loads_with_sealed_projection() -> None:
             "source_url": "https://models.dev/api.json",
             "source_snapshot_sha256": (
                 "sha256:"
-                "0fde178efd91764a20ae11948d9c26cdaad216a76efcd48590904962b77bb48e"
+                "c50ea37f8d7ac1b667e8e488743d059749fca6108b673b4434035418249e421d"
             ),
-            "retrieved_at_utc": "2026-07-23T07:08:24Z",
+            "retrieved_at_utc": "2026-07-23T21:27:46Z",
             "identity": (
                 "pricing-record:sha256:"
-                "97498b9f6d24dc58be4dd62a54d56c8d94add242cb59c3088a322b7b49df7044"
+                "7ef79d1c1b4d392168572d0f7ebd7b10e624a64e371d813aca7ffe15e8dbce84"
             ),
         },
     }
@@ -56,7 +55,7 @@ def test_published_hy3_manifest_loads_with_sealed_projection() -> None:
     assert len(SCENARIOS) * len(CONDITIONS) == 16
     assert manifest.identity_value["limits"] == {
         "requests_per_trial": 64,
-        "provider_tokens_per_trial": 375_000,
+        "provider_tokens_per_trial": 600_000,
         "stop_after_cost_usd_per_trial": "5.00",
         "wall_time_seconds_per_trial": 1_800,
         "cpu_cores_per_trial": 2,

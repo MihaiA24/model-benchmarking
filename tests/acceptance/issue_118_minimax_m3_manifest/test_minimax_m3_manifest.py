@@ -8,7 +8,6 @@ from model_benchmark.declarations.functional_v1 import (
     FunctionalV1Manifest,
 )
 
-
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 _MANIFEST_PATH = _REPOSITORY_ROOT / "functional-v1-minimax-m3.yaml"
 
@@ -18,11 +17,11 @@ def test_published_minimax_m3_manifest_loads_with_sealed_projection() -> None:
 
     assert str(manifest.identity) == (
         "functional-v1-manifest:sha256:"
-        "c521dc9e5292b8174f2af000398ef27ed8b9158a066ac7a1a7c692555d0da0a8"
+        "884fd3c4af46d89f2a8aa1237051eff65b57336edf050d0e9c2cfc47e7631ff1"
     )
     assert str(manifest.resolved_identity) == (
         "resolved-v1-manifest:sha256:"
-        "c7462919acc6e1cc242d3dd089fe081663feb19912992e234aff1f64b8e01589"
+        "b214f85599a62ea94880f9971087d4be331b1b9e7abc2d5cabdf218e0e5e052e"
     )
     assert manifest.identity_value["provider"] == {
         "base_url": "https://opencode.ai/zen/go/v1",
@@ -49,12 +48,12 @@ def test_published_minimax_m3_manifest_loads_with_sealed_projection() -> None:
             "source_url": "https://models.dev/api.json",
             "source_snapshot_sha256": (
                 "sha256:"
-                "0fde178efd91764a20ae11948d9c26cdaad216a76efcd48590904962b77bb48e"
+                "c50ea37f8d7ac1b667e8e488743d059749fca6108b673b4434035418249e421d"
             ),
-            "retrieved_at_utc": "2026-07-23T07:08:24Z",
+            "retrieved_at_utc": "2026-07-23T21:27:46Z",
             "identity": (
                 "pricing-record:sha256:"
-                "74f5cec73deffbe44e4a6b5ead7c742dd47b73df05cbc7a7ce8ba9e1f179f8b9"
+                "c4b857a935478f15d2409884e93e4dfd423848e215477aeb3b24cd7b8d36f4ff"
             ),
         },
     }
@@ -63,7 +62,7 @@ def test_published_minimax_m3_manifest_loads_with_sealed_projection() -> None:
     assert len(SCENARIOS) * len(CONDITIONS) == 16
     assert manifest.identity_value["limits"] == {
         "requests_per_trial": 64,
-        "provider_tokens_per_trial": 375_000,
+        "provider_tokens_per_trial": 600_000,
         "stop_after_cost_usd_per_trial": "5.00",
         "wall_time_seconds_per_trial": 1_800,
         "cpu_cores_per_trial": 2,

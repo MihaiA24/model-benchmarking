@@ -32,19 +32,19 @@ _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
             "functional-v1-manifest.yaml",
             1_000_000,
             384_000,
-            Decimal("5.64032"),
+            Decimal("6.64832"),
         ),
         (
             "functional-v1-hy3.yaml",
             256_000,
             64_000,
-            Decimal("4.64736"),
+            Decimal("6.73536"),
         ),
         (
             "functional-v1-minimax-m3.yaml",
             1_000_000,
             131_072,
-            Decimal("21.8331648"),
+            Decimal("37.6731648"),
         ),
     ],
 )
@@ -154,7 +154,7 @@ def test_empty_campaign_starts_with_deepseek(
 
     assert status["action"] == "start"
     assert status["manifest"] == "functional-v1-manifest.yaml"
-    assert status["candidate_worst_case_cost_usd"] == "5.64032"
+    assert status["candidate_worst_case_cost_usd"] == "6.64832"
 
 
 def test_interrupted_campaign_resumes_the_same_run(
@@ -171,7 +171,7 @@ def test_interrupted_campaign_resumes_the_same_run(
 
 @pytest.mark.parametrize(
     ("prior_cell_cost", "expected_action"),
-    [("0.01", "start"), ("0.10", "blocked")],
+    [("0.10", "start"), ("0.50", "blocked")],
 )
 def test_minimax_gate_uses_sealed_prior_cost_plus_its_full_bound(
     monkeypatch: pytest.MonkeyPatch,
@@ -189,7 +189,7 @@ def test_minimax_gate_uses_sealed_prior_cost_plus_its_full_bound(
 
     assert status["action"] == expected_action
     assert status["manifest"] == "functional-v1-minimax-m3.yaml"
-    assert status["candidate_worst_case_cost_usd"] == "21.8331648"
+    assert status["candidate_worst_case_cost_usd"] == "37.6731648"
 
 
 def _failed_state(
@@ -231,11 +231,11 @@ def test_infrastructure_failure_requires_an_explicit_budgeted_retry(
     assert status["action"] == "retry"
     assert status["reason_code"] == "infrastructure-retry-required"
     assert status["failed_run_id"] == "failed-deepseek"
-    assert status["cumulative_cost_usd"] == "0.35252"
-    assert status["projected_max_cost_usd"] == "5.99284"
+    assert status["cumulative_cost_usd"] == "0.41552"
+    assert status["projected_max_cost_usd"] == "7.06384"
     attempts = status["infrastructure_attempts"]
     assert isinstance(attempts, list)
-    assert attempts[0]["charged_cost_usd"] == "0.35252"
+    assert attempts[0]["charged_cost_usd"] == "0.41552"
 
 
 def test_approved_infrastructure_retry_resumes_its_new_run(
@@ -251,7 +251,7 @@ def test_approved_infrastructure_retry_resumes_its_new_run(
 
     assert status["action"] == "resume"
     assert status["run_id"] == "replacement-deepseek"
-    assert status["cumulative_cost_usd"] == "0.35252"
+    assert status["cumulative_cost_usd"] == "0.41552"
 
 
 def test_infrastructure_retry_is_blocked_when_its_full_bound_no_longer_fits(
@@ -259,8 +259,8 @@ def test_infrastructure_retry_is_blocked_when_its_full_bound_no_longer_fits(
 ) -> None:
     qualified = _qualified_manifests()
     states = (
-        _state(qualified[0], run_id="deepseek-run", cell_cost="0.10"),
-        _state(qualified[1], run_id="hy3-run", cell_cost="0.10"),
+        _state(qualified[0], run_id="deepseek-run", cell_cost="0.50"),
+        _state(qualified[1], run_id="hy3-run", cell_cost="0.50"),
         _failed_state(qualified[2], run_id="failed-minimax"),
     )
 
@@ -269,8 +269,8 @@ def test_infrastructure_retry_is_blocked_when_its_full_bound_no_longer_fits(
     assert status["action"] == "blocked"
     assert status["reason_code"] == "campaign-ceiling-insufficient"
     assert status["failed_run_id"] == "failed-minimax"
-    assert status["cumulative_cost_usd"] == "4.5645728"
-    assert status["projected_max_cost_usd"] == "26.3977376"
+    assert status["cumulative_cost_usd"] == "18.3545728"
+    assert status["projected_max_cost_usd"] == "56.0277376"
 
 
 def test_non_infrastructure_invalid_run_is_never_retried(

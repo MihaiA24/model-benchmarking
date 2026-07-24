@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Run the fixed DeepSeek, Hy3, MiniMax M3 Campaign with a sealed "
-            "$25 worst-case gate"
+            "$52 worst-case gate"
         )
     )
     parser.add_argument("--home", default=_DEFAULT_HOME, type=Path)
