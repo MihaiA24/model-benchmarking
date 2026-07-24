@@ -242,6 +242,29 @@ def _names(tmp_path: Path, mapping: dict[str, str]) -> Path:
     return path
 
 
+def test_bound_model_names_versions_without_manual_mapping(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    record = _record("0198-a")
+    path = _write(run_dir, "run-record.json", record)
+    input_dir = run_dir / "input"
+    input_dir.mkdir()
+    (input_dir / "resolved-manifest.json").write_text(
+        json.dumps(
+            {
+                "manifest_identity": record["manifest_identity"],
+                "manifest": {"provider": {"model": "deepseek-v4-flash"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    page = build_dashboard([path], "Results")
+
+    assert "Version 1: deepseek-v4-flash" in page
+    assert '<a href="#v1">deepseek-v4-flash</a>' in page
+
+
 def test_named_versions_replace_hashes_in_headings_and_nav(tmp_path: Path) -> None:
     first = _two_runs(tmp_path, "functional-v1-manifest:sha256:" + "a" * 64)
     second = _two_runs(tmp_path, "functional-v1-manifest:sha256:" + "c" * 64)

@@ -108,6 +108,48 @@ def _identity_hex(identity: str) -> str:
     return identity.rsplit(":", 1)[-1]
 
 
+def _bound_model_label(path: Path, record: dict[str, object]) -> str | None:
+    resolved_path = path.parent / "input" / "resolved-manifest.json"
+    try:
+        value = json.loads(resolved_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise DashboardError(
+            f"unreadable resolved manifest {resolved_path}: {error}"
+        ) from error
+    if not isinstance(value, dict):
+        raise DashboardError(f"{resolved_path} is not a resolved manifest object")
+    manifest = value.get("manifest")
+    provider = manifest.get("provider") if isinstance(manifest, dict) else None
+    model = provider.get("model") if isinstance(provider, dict) else None
+    if value.get("manifest_identity") != record.get("manifest_identity"):
+        raise DashboardError(f"{resolved_path} does not match its Run Record manifest")
+    if not isinstance(model, str) or not model.strip():
+        raise DashboardError(f"{resolved_path} has no provider model")
+    return model.strip()
+
+
+def _infer_names(
+    groups: list[tuple[str, list[Path], list[dict[str, object]]]],
+) -> dict[str, str]:
+    inferred: dict[str, str] = {}
+    for manifest, paths, records in groups:
+        label: str | None = None
+        for path, record in zip(paths, records, strict=True):
+            candidate = _bound_model_label(path, record)
+            if candidate is None:
+                continue
+            if label is not None and candidate != label:
+                raise DashboardError(
+                    f"manifest {manifest} has conflicting provider model labels"
+                )
+            label = candidate
+        if label is not None:
+            inferred[manifest] = label
+    return inferred
+
+
 def _load_names(path: Path | None) -> dict[str, str]:
     if path is None:
         return {}
@@ -736,8 +778,11 @@ def build_dashboard(
     if not paths:
         raise DashboardError("at least one run record is required")
     groups = _grouped(paths)
-    labels = _resolve_names(
-        _load_names(names_path), [manifest for manifest, _, _ in groups]
+    labels = _infer_names(groups)
+    labels.update(
+        _resolve_names(
+            _load_names(names_path), [manifest for manifest, _, _ in groups]
+        )
     )
     versions: list[_Version] = []
     sections = []

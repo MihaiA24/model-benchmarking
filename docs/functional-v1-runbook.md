@@ -434,8 +434,11 @@ scripts/generate-functional-v1-results \
 xdg-open /tmp/functional-v1-results/dashboard.html
 ```
 
-Optional display labels never alter sealed identities. Map an identity prefix of at
-least eight hexadecimal characters to a label, then pass `--names`:
+The dashboard automatically labels each version with the exact provider model from the
+Run's bound `input/resolved-manifest.json`; a standalone record without that bound input
+falls back to its manifest digest. To override a display label, map an identity prefix of at
+least eight hexadecimal characters to a label and pass `--names`. Display labels never alter
+sealed identities:
 
 ```json
 {"57e2ba7a": "deepseek-v4-flash — July campaign"}
