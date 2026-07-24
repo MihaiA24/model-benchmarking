@@ -14,10 +14,9 @@ from typing import Any
 import pytest
 import yaml
 
-import model_benchmark.runtime.execution as execution
-from model_benchmark.runtime import hermes_mounted_launch
 from model_benchmark.declarations.canonical import canonical_json_bytes
 from model_benchmark.declarations.identities import DigestKind, TypedDigest
+from model_benchmark.runtime import execution, hermes_mounted_launch
 from model_benchmark.runtime.adapters.functional_v1 import FunctionalV1ConditionAgent
 from model_benchmark.runtime.execution import (
     INTERNAL_QUALIFICATION_STAGES,
@@ -484,7 +483,11 @@ def test_provider_limit_and_score_vector_are_terminal_facts(tmp_path: Path) -> N
     ]
 
     outcome = executor._execution(
-        result_path, {"agent_result": {"metadata": {"exit_code": 0}}}, events, 99
+        result_path,
+        {"agent_result": {"metadata": {"exit_code": 0}}},
+        events,
+        99,
+        condition="omp",
     )
 
     assert outcome.disposition == "valid_limit_outcome"
@@ -517,11 +520,72 @@ def test_missing_provider_usage_or_cost_is_invalid_infrastructure(
             }
         ],
         100,
+        condition="omp",
     )
 
     assert outcome.disposition == "invalid_infrastructure"
     assert outcome.reason_code == "provider-usage-or-cost-missing"
     assert outcome.evidence_valid is False
+
+
+def test_raw_api_terminal_outcome_overrides_no_op_verifier_score(
+    tmp_path: Path,
+) -> None:
+    executor = HarborCellExecutor.__new__(HarborCellExecutor)
+    result_path = tmp_path / "trial/result.json"
+    delivery_path = (
+        result_path.parent
+        / "agent/home/.model-benchmark/raw-api-delivery.json"
+    )
+    delivery_path.parent.mkdir(parents=True)
+    delivery_path.write_text(
+        json.dumps(
+            {
+                "artifact_identity": "artifact:sha256:" + "a" * 64,
+                "brief_sha256": "sha256:" + "b" * 64,
+                "diagnostic_code": "sse-choice-after-finish",
+                "outcome": "valid_harness_outcome",
+                "provider_model": "hy3",
+                "proxy_base_url": "http://credential-proxy:8080/v1",
+                "reason_code": "invalid-provider-envelope",
+                "request_count": 1,
+                "schema_version": 1,
+                "target_path": "src/answer.py",
+            }
+        ),
+        encoding="utf-8",
+    )
+    verifier = result_path.parent / "verifier/verifier-result.json"
+    verifier.parent.mkdir(parents=True)
+    verifier.write_text(
+        json.dumps({"acceptance_score": 1, "task_success": True}),
+        encoding="utf-8",
+    )
+
+    outcome = executor._execution(
+        result_path,
+        {"agent_result": {"metadata": {"exit_code": 78}}},
+        [
+            {
+                "event": "provider-response",
+                "provider_tokens": 10_712,
+                "provider_cost_usd": "0.00583632",
+                "budget_events": [],
+            }
+        ],
+        100,
+        condition="raw-api",
+    )
+
+    assert outcome.disposition == "valid_harness_outcome"
+    assert outcome.terminal_phase == "condition"
+    assert outcome.reason_code == "invalid-provider-envelope"
+    assert outcome.evidence_valid is True
+    assert outcome.details["condition_outcome"] == {
+        "diagnostic_code": "sse-choice-after-finish",
+        "outcome": "valid_harness_outcome",
+        "reason_code": "invalid-provider-envelope",
+    }
 
 
 def test_harbor_overlay_exposes_only_selected_image_and_proxy_route(

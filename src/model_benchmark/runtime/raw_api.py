@@ -23,7 +23,6 @@ from model_benchmark.declarations.provider_routes import (
 )
 from model_benchmark.runtime.conditions import FinalRepositoryHandoff
 
-
 _MAX_PROVIDER_ENVELOPE_OVERHEAD = 1024 * 1024
 # Worst-case ratio of SSE stream bytes to the content characters they carry
 # (each delta chunk wraps a few characters in ~200 bytes of JSON framing).
@@ -193,7 +192,7 @@ def _request_payload(request: RawApiRequest, target_content: str) -> dict[str, o
     payload: dict[str, object] = {
         "messages": messages,
         "model": request.model,
-        "stream": True,
+        "stream": False,
     }
     if request.protocol is ProviderProtocol.ANTHROPIC_MESSAGES:
         payload["max_tokens"] = _ANTHROPIC_MAX_TOKENS
@@ -221,9 +220,8 @@ def _request_completion(
             headers={
                 # http.client adds only Host and Content-Length; the
                 # provider's WAF tarpits requests that don't look like a
-                # normal API client (issue #99: missing UA/Accept). Send the
-                # full, honest header shape of a streaming API client.
-                "Accept": "text/event-stream, application/json",
+                # normal API client (issue #99: missing UA/Accept).
+                "Accept": "application/json",
                 "Accept-Encoding": "identity",
                 protocol_spec.credential_header: (
                     protocol_spec.credential_prefix + request.proxy_token

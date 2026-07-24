@@ -16,12 +16,12 @@ import threading
 import time
 import tomllib
 from collections.abc import Mapping, Sequence
-from types import MappingProxyType
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -49,11 +49,13 @@ from model_benchmark.declarations.scenarios import (
     check_scenario_package,
 )
 from model_benchmark.runtime.bundles import seal_cell_evidence
-from model_benchmark.runtime.credential_proxy import PRICING_TIERS_ENV
 from model_benchmark.runtime.condition_registry import (
     CONDITIONS as CONDITION_REGISTRY,
+)
+from model_benchmark.runtime.condition_registry import (
     HARNESS_CONDITIONS,
 )
+from model_benchmark.runtime.credential_proxy import PRICING_TIERS_ENV
 from model_benchmark.runtime.dry_launch_provider import (
     DRY_LAUNCH_API_KEY,
     DRY_LAUNCH_ENV,
@@ -70,7 +72,6 @@ from model_benchmark.runtime.functional_v1 import (
 )
 from model_benchmark.runtime.provisioning import preflight as preflight_scenario_package
 from model_benchmark.runtime.scenario_qualification import provision_scenario_package
-
 
 _NATIVE_PLATFORM = "linux/amd64"
 _MINIMUM_CPU = 8
@@ -230,6 +231,83 @@ def _json_stdout(completed: subprocess.CompletedProcess[str], label: str) -> Any
         return json.loads(completed.stdout)
     except json.JSONDecodeError as error:
         raise ExecutionError("invalid-infrastructure", f"invalid {label}") from error
+
+
+def _raw_api_condition_outcome(
+    result_path: Path,
+) -> tuple[dict[str, object] | None, str | None]:
+    delivery_path = (
+        result_path.parent / "agent/home/.model-benchmark/raw-api-delivery.json"
+    )
+    if not delivery_path.is_file():
+        return None, "raw-api-delivery-missing"
+    try:
+        value = json.loads(delivery_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None, "raw-api-delivery-invalid"
+    if not isinstance(value, dict):
+        return None, "raw-api-delivery-invalid"
+    outcome = value.get("outcome")
+    reason_code = value.get("reason_code")
+    diagnostic_code = value.get("diagnostic_code")
+    request_count = value.get("request_count")
+    required_text = (
+        "artifact_identity",
+        "brief_sha256",
+        "provider_model",
+        "proxy_base_url",
+        "target_path",
+    )
+    if (
+        value.get("schema_version") != 1
+        or outcome not in {"ready-for-capture", "valid_harness_outcome"}
+        or not isinstance(reason_code, str)
+        or not reason_code
+        or (diagnostic_code is not None and not isinstance(diagnostic_code, str))
+        or type(request_count) is not int
+        or request_count < 0
+        or any(
+            not isinstance(value.get(name), str) or not value[name]
+            for name in required_text
+        )
+    ):
+        return None, "raw-api-delivery-invalid"
+    condition_outcome: dict[str, object] = {
+        "outcome": outcome,
+        "reason_code": reason_code,
+    }
+    if diagnostic_code is not None:
+        condition_outcome["diagnostic_code"] = diagnostic_code
+    return condition_outcome, None
+
+
+def _raw_api_execution(
+    result_path: Path,
+    elapsed: int,
+    details: dict[str, object],
+) -> CellExecution | None:
+    condition_outcome, delivery_error = _raw_api_condition_outcome(result_path)
+    if delivery_error is not None:
+        return CellExecution(
+            "invalid_infrastructure",
+            "condition",
+            delivery_error,
+            elapsed,
+            False,
+            details,
+        )
+    assert condition_outcome is not None
+    details["condition_outcome"] = condition_outcome
+    if condition_outcome["outcome"] == "ready-for-capture":
+        return None
+    return CellExecution(
+        "valid_harness_outcome",
+        "condition",
+        str(condition_outcome["reason_code"]),
+        elapsed,
+        True,
+        details,
+    )
 
 
 def _typed_file_digest(path: Path) -> str:
@@ -1475,6 +1553,8 @@ class HarborCellExecutor:
         result: Mapping[str, object],
         events: list[dict[str, object]],
         elapsed: int,
+        *,
+        condition: str,
     ) -> CellExecution:
         responses = [
             event for event in events if event.get("event") == "provider-response"
@@ -1622,6 +1702,10 @@ class HarborCellExecutor:
                     "wall_time_seconds": _WALL_TIME_SECONDS,
                 },
             )
+        if condition == "raw-api":
+            raw_api_execution = _raw_api_execution(result_path, elapsed, details)
+            if raw_api_execution is not None:
+                return raw_api_execution
         if exception_info is not None:
             return CellExecution(
                 "valid_harness_outcome",
@@ -1895,6 +1979,7 @@ class HarborCellExecutor:
                     result,
                     events,
                     time.monotonic_ns() - started,
+                    condition=condition,
                 )
             except BaseException as error:
                 (root / "harbor.stdout.txt").write_text(stdout, encoding="utf-8")

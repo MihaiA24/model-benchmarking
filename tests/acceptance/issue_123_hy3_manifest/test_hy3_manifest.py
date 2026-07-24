@@ -17,11 +17,11 @@ def test_published_hy3_manifest_loads_with_sealed_projection() -> None:
 
     assert str(manifest.identity) == (
         "functional-v1-manifest:sha256:"
-        "a60a89a01d5a08b08530d506e9fc2fe35f88b1d9d8e892ac99a37bc803cca7ee"
+        "3045e3c17f4eb7d705e884e0d61bd63d3ad8b9cdde7bbe261fe30756f42f7948"
     )
     assert str(manifest.resolved_identity) == (
         "resolved-v1-manifest:sha256:"
-        "f8ee412586de11babee9aa755329717832c64874dd2505066c0bc963f91513a4"
+        "100b7f57fe012559c01200401bd58993629f3abed0d7b67ff95e0e85e7d5d9bf"
     )
     assert manifest.identity_value["provider"] == {
         "base_url": "https://opencode.ai/zen/go/v1",

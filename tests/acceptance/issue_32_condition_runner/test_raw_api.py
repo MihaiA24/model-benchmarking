@@ -11,7 +11,6 @@ from model_benchmark.declarations.provider_routes import (
     ProviderProtocol,
     provider_protocol_spec,
 )
-
 from model_benchmark.runtime.credential_proxy import (
     CredentialProxy,
     CredentialProxyConfig,
@@ -21,7 +20,6 @@ from model_benchmark.runtime.raw_api import (
     RawApiMaterializer,
     RawApiRequest,
 )
-
 
 _MODEL = "locked/model"
 _REAL_KEY = "provider-secret-value"
@@ -77,8 +75,7 @@ def _sse_stream(
     chunk_size: int = 7,
     done: bool = True,
 ) -> bytes:
-    # The materializer streams its one request (issue #99): replay the
-    # OpenAI-compatible SSE shape the provider emits for it.
+    # Preserve SSE compatibility for providers that ignore stream=false.
     events: list[dict[str, object]] = [
         {"choices": [{"delta": {"role": "assistant"}, "index": 0}], "model": _MODEL}
     ]
@@ -229,7 +226,7 @@ def test_raw_api_makes_one_request_and_atomically_changes_only_locked_file(
     tmp_path: Path,
 ) -> None:
     replacement = {"content": "print('after')\n", "path": _TARGET}
-    _enqueue_stream(recording_provider, json.dumps(replacement))
+    recording_provider.enqueue_json(_provider_envelope(json.dumps(replacement)))
     repository = _repository(tmp_path)
 
     with _proxy(recording_provider, tmp_path) as proxy:
@@ -270,7 +267,7 @@ def test_raw_api_makes_one_request_and_atomically_changes_only_locked_file(
         "content": "before\n",
         "path": _TARGET,
     }
-    assert request_value["stream"] is True
+    assert request_value["stream"] is False
     assert provider_request.headers["authorization"] == f"Bearer {_REAL_KEY}"
     # The materializer's own UA must survive the proxy unmodified: UA-less
     # upstream traffic is tarpitted by the provider's WAF (issue #99).
@@ -282,9 +279,13 @@ def test_raw_api_uses_anthropic_messages_route_and_envelope(
     tmp_path: Path,
 ) -> None:
     replacement = {"content": "print('anthropic')\n", "path": _TARGET}
-    recording_provider.enqueue_bytes(
-        _anthropic_sse_stream(json.dumps(replacement)),
-        content_type="text/event-stream",
+    recording_provider.enqueue_json(
+        {
+            "content": [{"text": json.dumps(replacement), "type": "text"}],
+            "model": _MODEL,
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 11, "output_tokens": 5},
+        }
     )
     repository = _repository(tmp_path)
     protocol = ProviderProtocol.ANTHROPIC_MESSAGES
@@ -308,6 +309,7 @@ def test_raw_api_uses_anthropic_messages_route_and_envelope(
         "The final user message contains the exact current target file"
     )
     assert request_value["max_tokens"] == 131_072
+    assert request_value["stream"] is False
     assert [message["role"] for message in request_value["messages"]] == [
         "user",
         "user",
@@ -415,8 +417,7 @@ def test_non_streamed_json_response_still_materializes(
     recording_provider: Any,
     tmp_path: Path,
 ) -> None:
-    # An upstream that ignores stream=true and answers with one JSON body
-    # must keep working: the decoder falls back on the non-SSE shape.
+    # The requested non-stream response decodes from one provider JSON body.
     replacement = {"content": "print('after')\n", "path": _TARGET}
     recording_provider.enqueue_json(_provider_envelope(json.dumps(replacement)))
     repository = _repository(tmp_path)
