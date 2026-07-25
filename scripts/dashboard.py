@@ -27,7 +27,6 @@ import argparse
 import html
 import json
 import sys
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 try:  # imported as scripts.dashboard (tests) or executed from scripts/
@@ -37,18 +36,19 @@ except ImportError:  # pragma: no cover - script-execution fallback
 
 
 _BANNER = "Diagnostic readout — no claims. Reference margins are annotation only."
-_PAIR_ENDPOINTS = (
-    ("regression_score", "Δ regression [95%]", ""),
-    ("cost_usd", "Δ cost USD [95%]", ""),
-    ("duration_seconds", "Δ duration s [95%]", " s"),
-)
 _KNOWN_COLORS = {
     "omp": "#2e86de",
     "opencode": "#d97706",
     "hermes": "#16a34a",
     "raw-api": "#8b5cf6",
 }
+_VERSION_COLORS = (
+    "#2563eb", "#db2777", "#16a34a", "#0ea5e9",
+    "#f97316", "#a855f7", "#0f766e", "#dc2626",
+    "#1d4ed8", "#ca8a04", "#9333ea", "#0d9488",
+)
 _EXTRA_COLORS = ("#e15759", "#76b7b2", "#edc948", "#b07aa1")
+_AGG_COLOR = "#475569"
 _DISPOSITION_CLASS = {
     "valid_completed": "ok",
     "valid_limit_outcome": "warn",
@@ -93,11 +93,6 @@ def _grouped(paths: list[Path]) -> list[tuple[str, list[Path], list[dict[str, ob
     return [(manifest, *groups[manifest]) for manifest in order]
 
 
-def _decimal(value: object) -> Decimal:
-    try:
-        return Decimal(str(value))
-    except InvalidOperation:
-        return Decimal(0)
 
 
 # --------------------------------------------------------------------------
@@ -190,6 +185,142 @@ def _resolve_names(names: dict[str, str], manifests: list[str]) -> dict[str, str
     return resolved
 
 
+def _safe_int(value: object, default: int = 0) -> int:
+    """Parse int-like values without raising."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _task_success(cell: dict[str, object]) -> int:
+    scores = cell.get("scores")
+    if not isinstance(scores, dict):
+        return 0
+    return 1 if scores.get("task_success") is True else 0
+
+
+def _condition_color(condition: str, conditions: list[str]) -> str:
+    if condition in _KNOWN_COLORS:
+        return _KNOWN_COLORS[condition]
+    unknown = [item for item in conditions if item not in _KNOWN_COLORS]
+    return _EXTRA_COLORS[unknown.index(condition) % len(_EXTRA_COLORS)]
+
+
+def _success_by_condition(readout: dict[str, object]) -> list[tuple[str, int, int]]:
+    per_scenario = readout["per_scenario_task_success"]
+    conditions = [str(item) for item in readout["conditions"]]
+    totals: list[tuple[str, int, int]] = []
+    for condition in conditions:
+        successes = runs = 0
+        for scenario in readout["scenarios"]:
+            scenario_entries = per_scenario.get(str(scenario), {})
+            entry = scenario_entries.get(condition, {}) if isinstance(scenario_entries, dict) else {}
+            if not isinstance(entry, dict):
+                entry = {}
+            successes += _safe_int(entry.get("successes"))
+            runs += _safe_int(entry.get("runs"))
+        totals.append((str(condition), successes, runs))
+    return totals
+
+
+def _success_by_task(readout: dict[str, object]) -> list[tuple[str, int, int]]:
+    per_scenario = readout["per_scenario_task_success"]
+    scenarios = [str(item) for item in readout["scenarios"]]
+    conditions = [str(item) for item in readout["conditions"]]
+    totals: list[tuple[str, int, int]] = []
+    for scenario in scenarios:
+        successes = runs = 0
+        scenario_entries = per_scenario.get(scenario, {})
+        if isinstance(scenario_entries, dict):
+            for condition in conditions:
+                entry = scenario_entries.get(condition, {})
+                if isinstance(entry, dict):
+                    successes += _safe_int(entry.get("successes"))
+                    runs += _safe_int(entry.get("runs"))
+        totals.append((scenario, successes, runs))
+    return totals
+
+
+def _success_by_task_harness(readout: dict[str, object]) -> list[tuple[str, str, int, int]]:
+    per_scenario = readout["per_scenario_task_success"]
+    scenarios = [str(item) for item in readout["scenarios"]]
+    conditions = [str(item) for item in readout["conditions"]]
+    totals: list[tuple[str, str, int, int]] = []
+    for scenario in scenarios:
+        scenario_entries = per_scenario.get(scenario, {})
+        for condition in conditions:
+            entry = scenario_entries.get(condition, {}) if isinstance(scenario_entries, dict) else {}
+            if not isinstance(entry, dict):
+                entry = {}
+            totals.append((
+                scenario,
+                condition,
+                _safe_int(entry.get("successes")),
+                _safe_int(entry.get("runs")),
+            ))
+    return totals
+
+
+def _version_totals(records: list[dict[str, object]]) -> dict[str, object]:
+    cells = [
+        cell
+        for record in records
+        for cell in record["cells"]  # type: ignore[union-attr]
+        if isinstance(cell, dict)
+    ]
+    return {
+        "runs": len(records),
+        "cells": len(cells),
+        "requests": sum(_safe_int(cell.get("provider_requests")) for cell in cells),
+        "tokens": sum(_safe_int(cell.get("provider_tokens")) for cell in cells),
+    }
+
+
+def _version_task_tokens(records: list[dict[str, object]]) -> dict[str, int]:
+    tokens: dict[str, int] = {}
+    for record in records:
+        for cell in record["cells"]:  # type: ignore[union-attr]
+            if not isinstance(cell, dict):
+                continue
+            task = str(cell.get("scenario"))
+            tokens[task] = tokens.get(task, 0) + _safe_int(cell.get("provider_tokens"))
+    return tokens
+
+
+def _version_task_harness_tokens(
+    records: list[dict[str, object]]
+) -> dict[str, dict[str, int]]:
+    tokens: dict[str, dict[str, int]] = {}
+    for record in records:
+        for cell in record["cells"]:  # type: ignore[union-attr]
+            if not isinstance(cell, dict):
+                continue
+            task = str(cell.get("scenario"))
+            condition = str(cell.get("condition"))
+            entry = tokens.setdefault(task, {})
+            entry[condition] = entry.get(condition, 0) + _safe_int(
+                cell.get("provider_tokens")
+            )
+    return tokens
+
+
+def _version_harness_tokens(records: list[dict[str, object]]) -> dict[str, int]:
+    tokens: dict[str, int] = {}
+    for record in records:
+        for cell in record["cells"]:  # type: ignore[union-attr]
+            if not isinstance(cell, dict):
+                continue
+            condition = str(cell.get("condition"))
+            tokens[condition] = tokens.get(condition, 0) + _safe_int(
+                cell.get("provider_tokens")
+            )
+    return tokens
+
+
+
+
+
 class _Version:
     """Presentation bundle for one manifest identity."""
 
@@ -206,63 +337,46 @@ class _Version:
         self.label = label
         self.readout = readout
         self.records = records
-        self.totals = _version_totals(readout, records)
-
-    @property
-    def display(self) -> str:
-        return self.label or f"v{self.index} ·…{_identity_hex(self.manifest)[-12:]}"
-
+        self.conditions = [str(item) for item in readout["conditions"]]
+        self.scenarios = [str(item) for item in readout["scenarios"]]
+        self.condition_rows = _success_by_condition(readout)
+        self.task_rows = _success_by_task(readout)
+        self.task_harness_rows = _success_by_task_harness(readout)
+        self.condition_rates: dict[str, tuple[int, int]] = {
+            condition: (successes, runs)
+            for condition, successes, runs in self.condition_rows
+        }
+        self.task_rates: dict[str, tuple[int, int]] = {
+            task: (successes, runs) for task, successes, runs in self.task_rows
+        }
+        self.run_tokens = [
+            sum(
+                _safe_int(cell.get("provider_tokens"))
+                for cell in record["cells"]  # type: ignore[union-attr]
+                if isinstance(cell, dict)
+            )
+            for record in records
+        ]
+        self.task_tokens = _version_task_tokens(records)
+        self.task_harness_tokens = _version_task_harness_tokens(records)
+        self.harness_tokens = _version_harness_tokens(records)
+        self.totals = _version_totals(records)
+        self.task_harness_rates: dict[str, dict[str, tuple[int, int]]] = {}
+        for task, condition, successes, runs in self.task_harness_rows:
+            self.task_harness_rates.setdefault(task, {})[condition] = (successes, runs)
     @property
     def tag(self) -> str:
         return self.label or f"v{self.index}"
+
+    @property
+    def display(self) -> str:
+        return self.tag
 
     @property
     def heading(self) -> str:
         if self.label:
             return html.escape(self.label)
         return f"<code>…{html.escape(_identity_hex(self.manifest)[-12:])}</code>"
-
-
-def _condition_color(condition: str, conditions: list[str]) -> str:
-    if condition in _KNOWN_COLORS:
-        return _KNOWN_COLORS[condition]
-    unknown = [item for item in conditions if item not in _KNOWN_COLORS]
-    return _EXTRA_COLORS[unknown.index(condition) % len(_EXTRA_COLORS)]
-
-
-def _success_by_condition(readout: dict[str, object]) -> list[tuple[str, int, int]]:
-    per_scenario = readout["per_scenario_task_success"]
-    totals = []
-    for condition in readout["conditions"]:  # type: ignore[union-attr]
-        successes = runs = 0
-        for scenario in readout["scenarios"]:  # type: ignore[union-attr]
-            entry = per_scenario[str(scenario)][str(condition)]  # type: ignore[index]
-            successes += int(entry["successes"])
-            runs += int(entry["runs"])
-        totals.append((str(condition), successes, runs))
-    return totals
-
-
-def _version_totals(
-    readout: dict[str, object], records: list[dict[str, object]]
-) -> dict[str, object]:
-    cells = [
-        cell
-        for record in records
-        for cell in record["cells"]  # type: ignore[union-attr]
-        if isinstance(cell, dict)
-    ]
-    return {
-        "runs": len(records),
-        "cells": len(cells),
-        "requests": sum(int(cell.get("provider_requests") or 0) for cell in cells),
-        "tokens": sum(int(cell.get("provider_tokens") or 0) for cell in cells),
-        "cost": sum((_decimal(cell.get("cost_usd") or 0) for cell in cells), Decimal(0)),
-        "rates": {
-            condition: (successes, runs)
-            for condition, successes, runs in _success_by_condition(readout)
-        },
-    }
 
 
 # --------------------------------------------------------------------------
@@ -298,35 +412,6 @@ def _svg_hbars(rows: list[tuple[str, float, str, str]]) -> str:
     return "".join(parts)
 
 
-def _svg_whiskers(rows: list[tuple[str, float, float, float]]) -> str:
-    """Dot-and-whisker rows of (label, diff pp, lo pp, hi pp) on -100..100."""
-    height = len(rows) * (_BAR_HEIGHT + _BAR_GAP) + _BAR_GAP + 18
-    span = _CHART_WIDTH - _CHART_GUTTER - 70
-
-    def x(value: float) -> float:
-        clamped = max(-100.0, min(100.0, value))
-        return _CHART_GUTTER + (clamped + 100.0) / 200.0 * span
-
-    zero = x(0.0)
-    parts = [_svg_open(height)]
-    parts.append(
-        f'<line x1="{zero:.1f}" y1="0" x2="{zero:.1f}" y2="{height - 18}" class="zero"/>'
-    )
-    for index, (label, diff, low, high) in enumerate(rows):
-        y = _BAR_GAP + index * (_BAR_HEIGHT + _BAR_GAP) + _BAR_HEIGHT // 2
-        parts.append(
-            f'<text x="{_CHART_GUTTER - 8}" y="{y + 4}" text-anchor="end" '
-            f'class="lbl">{html.escape(label)}</text>'
-            f'<line x1="{x(low):.1f}" y1="{y}" x2="{x(high):.1f}" y2="{y}" class="ci"/>'
-            f'<circle cx="{x(diff):.1f}" cy="{y}" r="5" class="dot"/>'
-            f'<text x="{_CHART_GUTTER + span + 6}" y="{y + 4}" class="val">'
-            f"{diff:+.1f} pp</text>"
-        )
-    parts.append(
-        f'<text x="{zero:.1f}" y="{height - 4}" text-anchor="middle" class="lbl">0</text>'
-        "</svg>"
-    )
-    return "".join(parts)
 
 
 def _legend(conditions: list[str]) -> str:
@@ -338,11 +423,14 @@ def _legend(conditions: list[str]) -> str:
     return f'<div class="legend">{chips}</div>'
 
 
+def _version_color(version: _Version) -> str:
+    return _VERSION_COLORS[(version.index - 1) % len(_VERSION_COLORS)]
+
 # --------------------------------------------------------------------------
 # per-version fragments
 
 
-def _minibar(value: Decimal | int, maximum: Decimal | int) -> str:
+def _minibar(value: float | int, maximum: float | int) -> str:
     percent = float(value) / float(maximum) * 100 if maximum else 0.0
     return f'<div class="mini"><i style="width:{percent:.1f}%"></i></div>'
 
@@ -399,13 +487,11 @@ def _runs_table(records: list[dict[str, object]]) -> str:
                 record,
                 sum(int(cell.get("provider_requests") or 0) for cell in cells),
                 sum(int(cell.get("provider_tokens") or 0) for cell in cells),
-                sum((_decimal(cell.get("cost_usd") or 0) for cell in cells), Decimal(0)),
             )
         )
-    max_tokens = max((tokens for _, _, tokens, _ in totals), default=0)
-    max_cost = max((cost for _, _, _, cost in totals), default=Decimal(0))
+    max_tokens = max((tokens for _, _, tokens in totals), default=0)
     rows = []
-    for number, (record, requests, tokens, cost) in enumerate(totals, start=1):
+    for number, (record, requests, tokens) in enumerate(totals, start=1):
         rows.append(
             "<tr>"
             f"<td><strong>Run {number}</strong></td>"
@@ -413,12 +499,11 @@ def _runs_table(records: list[dict[str, object]]) -> str:
             f"<td>{_state_chip(record)}</td>"
             f"<td>{requests}</td>"
             f"<td>{tokens}{_minibar(tokens, max_tokens)}</td>"
-            f"<td>${cost}{_minibar(cost, max_cost)}</td>"
             "</tr>"
         )
     return (
-        '<div class="tbl-wrap"><table><thead><tr><th>run</th><th>started</th>'
-        "<th>state</th><th>requests</th><th>tokens</th><th>derived cost</th></tr></thead>"
+        "<div class=\"tbl-wrap\"><table><thead><tr><th>run</th><th>started</th>"
+        "<th>state</th><th>requests</th><th>tokens</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></div>"
     )
 
@@ -454,87 +539,493 @@ def _rate_style(successes: int, runs: int) -> str:
 
 
 def _matrix_table(readout: dict[str, object]) -> str:
-    conditions = [str(item) for item in readout["conditions"]]  # type: ignore[index]
-    per_scenario = readout["per_scenario_task_success"]
+    conditions = [str(item) for item in readout["conditions"]]
+    scenarios = [str(item) for item in readout["scenarios"]]
+    rows = _success_by_task_harness(readout)
+    values: dict[str, dict[str, tuple[int, int]]] = {}
+    for task, condition, successes, runs in rows:
+        values.setdefault(task, {})[condition] = (successes, runs)
     header = "".join(f"<th>{html.escape(item)}</th>" for item in conditions)
-    rows = []
-    for scenario in readout["scenarios"]:  # type: ignore[union-attr]
-        entries = per_scenario[str(scenario)]  # type: ignore[index]
+    body = []
+    for scenario in scenarios:
+        task_rows = values.get(scenario, {})
         cells = []
         for condition in conditions:
-            entry = entries[condition]
-            successes, runs = int(entry["successes"]), int(entry["runs"])
-            cells.append(
-                f'<td style="{_rate_style(successes, runs)}">{successes}/{runs}</td>'
-            )
-        rows.append(f"<tr><th>{html.escape(str(scenario))}</th>{''.join(cells)}</tr>")
+            successes, runs = task_rows.get(condition, (0, 0))
+            cells.append(f"<td style=\"{_rate_style(successes, runs)}\">{successes}/{runs}</td>")
+        body.append(f"<tr><th>{html.escape(scenario)}</th>{''.join(cells)}</tr>")
     return (
         f'<div class="tbl-wrap"><table><thead><tr><th>scenario</th>{header}</tr></thead>'
+        f"<tbody>{''.join(body)}</tbody></table></div>"
+    )
+
+
+
+
+
+
+
+
+def _version_legend(versions: list[_Version]) -> str:
+    chips = "".join(
+        f'<span class="chip"><i style="background:{_version_color(version)}"></i>'
+        f"{html.escape(version.tag)}</span>"
+        for version in versions
+    )
+    return f"<div class=\"legend\">{chips}</div>"
+
+
+def _run_token_chart(version: _Version) -> str:
+    max_tokens = max(version.run_tokens, default=0)
+    rows = []
+    for number, tokens in enumerate(version.run_tokens, start=1):
+        rate = tokens / max_tokens if max_tokens else 0.0
+        rows.append(
+            (
+                f"Run {number}",
+                rate,
+                _version_color(version),
+                f"{tokens} tokens",
+            )
+        )
+    return _svg_hbars(rows)
+
+
+def _task_token_chart(version: _Version) -> str:
+    max_tokens = max(version.task_tokens.values(), default=0)
+    rows = []
+    for task in version.scenarios:
+        tokens = version.task_tokens.get(task, 0)
+        rows.append(
+            (
+                task,
+                tokens / max_tokens if max_tokens else 0.0,
+                _version_color(version),
+                f"{tokens} tok",
+            )
+        )
+    return _svg_hbars(rows)
+
+
+def _task_harness_token_chart(version: _Version) -> str:
+    max_tokens = max(
+        (
+            version.task_harness_tokens.get(task, {}).get(condition, 0)
+            for task in version.scenarios
+            for condition in version.conditions
+        ),
+        default=0,
+    )
+    rows = []
+    for task in version.scenarios:
+        for condition in version.conditions:
+            tokens = version.task_harness_tokens.get(task, {}).get(condition, 0)
+            rows.append(
+                (
+                    f"{task} · {condition}",
+                    tokens / max_tokens if max_tokens else 0.0,
+                    _condition_color(condition, version.conditions),
+                    f"{tokens} tok",
+                )
+            )
+    return _svg_hbars(rows)
+
+
+def _harness_token_chart(version: _Version) -> str:
+    max_tokens = max(version.harness_tokens.values(), default=0)
+    rows = []
+    for condition in version.conditions:
+        tokens = version.harness_tokens.get(condition, 0)
+        rows.append(
+            (
+                condition,
+                tokens / max_tokens if max_tokens else 0.0,
+                _condition_color(condition, version.conditions),
+                f"{tokens} tok",
+            )
+        )
+    return _svg_hbars(rows)
+
+
+def _comparison_mode_harness_token_chart(versions: list[_Version]) -> str:
+    conditions = sorted(
+        {
+            str(condition)
+            for version in versions
+            for condition in version.readout["conditions"]  # type: ignore[index]
+        }
+    )
+    entries: list[tuple[str, int, str, str]] = []
+    for condition in conditions:
+        all_models = 0
+        for version in versions:
+            tokens = version.harness_tokens.get(condition, 0)
+            all_models += tokens
+            entries.append(
+                (
+                    f"{condition} · {version.tag}",
+                    tokens,
+                    _condition_color(condition, conditions),
+                    f"{tokens} tok",
+                )
+            )
+        entries.append(
+            (f"{condition} · all models", all_models, _AGG_COLOR, f"{all_models} tok")
+        )
+    max_tokens = max((tokens for _, tokens, _, _ in entries), default=0)
+    rows = []
+    for label, tokens, color, text in entries:
+        rows.append(
+            (label, tokens / max_tokens if max_tokens else 0.0, color, text),
+        )
+    return _svg_hbars(rows)
+
+
+def _comparison_mode_harness_token_table(versions: list[_Version]) -> str:
+    conditions = sorted(
+        {
+            str(condition)
+            for version in versions
+            for condition in version.readout["conditions"]  # type: ignore[index]
+        }
+    )
+    header = "".join(f"<th>{html.escape(version.tag)}</th>" for version in versions)
+    header += "<th>all models</th>"
+    rows = []
+    for condition in conditions:
+        all_models = 0
+        values = []
+        for version in versions:
+            tokens = version.harness_tokens.get(condition, 0)
+            all_models += tokens
+            values.append(f"<td>{tokens}</td>")
+        values.append(f"<td>{all_models}</td>")
+        rows.append(f"<tr><th>{html.escape(condition)}</th>{''.join(values)}</tr>")
+    return (
+        f'<div class="tbl-wrap"><table><thead><tr><th>condition</th>{header}</tr></thead>'
         f"<tbody>{''.join(rows)}</tbody></table></div>"
     )
 
 
-def _interval(entry: dict[str, object], key: str, unit: str) -> str:
-    interval = entry.get(key)
-    if not isinstance(interval, list) or len(interval) != 2:
-        return "-"
-    return f"[{interval[0]:+.2f}, {interval[1]:+.2f}]{unit}"
-
-
-def _pairs_table(readout: dict[str, object]) -> str:
+def _comparison_task_chart(versions: list[_Version]) -> str:
+    tasks = sorted({task for version in versions for task in version.scenarios})
     rows = []
-    for pair in readout["pairs"]:  # type: ignore[union-attr]
-        task = pair["task_success"]
-        columns = [
-            f"<td><strong>{html.escape(str(pair['a']))} vs {html.escape(str(pair['b']))}</strong></td>",
-            f"<td>{pair['blocks']}</td>",
-            f"<td>{task['a_successes']}:{task['b_successes']}</td>",
-            f"<td>{task['n10']}:{task['n01']}</td>",
-            f"<td>{task['difference_pp']:+.1f} {_interval(task, 'interval_95_pp', '')}</td>",
-        ]
-        for endpoint, _, unit in _PAIR_ENDPOINTS:
-            entry = pair[endpoint]
-            mean = entry.get("mean_difference")
-            text = (
-                "-"
-                if mean is None
-                else f"{mean:+.6g} {_interval(entry, 'interval_95', unit)}"
+    for task in tasks:
+        for version in versions:
+            successes, runs = version.task_rates.get(task, (0, 0))  # type: ignore[union-attr]
+            rate = successes / runs if runs else 0.0
+            rows.append(
+                (
+                    f"{task} · {version.tag}",
+                    rate,
+                    _version_color(version),
+                    f"{successes}/{runs} ({rate * 100:.0f}%)",
+                )
             )
-            columns.append(f"<td>{text}</td>")
-        rows.append(f"<tr>{''.join(columns)}</tr>")
-    endpoint_headers = "".join(f"<th>{label}</th>" for _, label, _ in _PAIR_ENDPOINTS)
+    return _svg_hbars(rows)
+
+
+def _comparison_task_table(versions: list[_Version]) -> str:
+    tasks = sorted({task for version in versions for task in version.scenarios})
+    header = "".join(f"<th>{html.escape(version.tag)}</th>" for version in versions)
+    rows = []
+    for task in tasks:
+        values = []
+        for version in versions:
+            successes, runs = version.task_rates.get(task, (0, 0))  # type: ignore[union-attr]
+            values.append(
+                f'<td style="{_rate_style(successes, runs)}">{successes}/{runs}</td>'
+            )
+        rows.append(f"<tr><th>{html.escape(task)}</th>{''.join(values)}</tr>")
     return (
-        '<div class="tbl-wrap"><table><thead><tr><th>pair</th><th>blocks</th>'
-        "<th>success a:b</th><th>discordant n10:n01</th><th>diff pp [95%]</th>"
-        f"{endpoint_headers}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
+        f'<div class="tbl-wrap"><table><thead><tr><th>task</th>{header}</tr></thead>'
+        f"<tbody>{''.join(rows)}</tbody></table></div>"
     )
 
 
-def _pair_whisker_chart(readout: dict[str, object]) -> str:
+def _comparison_task_token_chart(versions: list[_Version]) -> str:
+    tasks = sorted({task for version in versions for task in version.scenarios})
+    entries: list[tuple[str, int, str, str]] = []
+    for task in tasks:
+        all_models = 0
+        for version in versions:
+            tokens = version.task_tokens.get(task, 0)
+            all_models += tokens
+            entries.append(
+                (f"{task} · {version.tag}", tokens, _version_color(version), f"{tokens} tok")
+            )
+        entries.append((f"{task} · all models", all_models, _AGG_COLOR, f"{all_models} tok"))
+    max_tokens = max((tokens for _, tokens, _, _ in entries), default=0)
     rows = []
-    for pair in readout["pairs"]:  # type: ignore[union-attr]
-        task = pair["task_success"]
-        interval = task.get("interval_95_pp")
-        diff = float(task["difference_pp"])
-        low, high = (
-            (float(interval[0]), float(interval[1]))
-            if isinstance(interval, list) and len(interval) == 2
-            else (diff, diff)
+    for label, tokens, color, text in entries:
+        rows.append(
+            (label, tokens / max_tokens if max_tokens else 0.0, color, text),
         )
-        rows.append((f"{pair['a']} vs {pair['b']}", diff, low, high))
-    return _svg_whiskers(rows)
+    return _svg_hbars(rows)
 
 
-def _rate_chart(readout: dict[str, object]) -> str:
-    conditions = [str(item) for item in readout["conditions"]]  # type: ignore[index]
+def _comparison_task_token_table(versions: list[_Version]) -> str:
+    tasks = sorted({task for version in versions for task in version.scenarios})
+    header = "".join(f"<th>{html.escape(version.tag)}</th>" for version in versions)
+    header += "<th>all models</th>"
     rows = []
-    for condition, successes, runs in _success_by_condition(readout):
+    for task in tasks:
+        all_models = 0
+        values = []
+        for version in versions:
+            tokens = version.task_tokens.get(task, 0)
+            all_models += tokens
+            values.append(f"<td>{tokens}</td>")
+        values.append(f"<td>{all_models}</td>")
+        rows.append(f"<tr><th>{html.escape(task)}</th>{''.join(values)}</tr>")
+    return (
+        f'<div class="tbl-wrap"><table><thead><tr><th>task</th>{header}</tr></thead>'
+        f"<tbody>{''.join(rows)}</tbody></table></div>"
+    )
+
+
+def _comparison_task_harness_token_chart(versions: list[_Version]) -> str:
+    tasks = sorted({task for version in versions for task in version.scenarios})
+    conditions = sorted(
+        {
+            str(condition)
+            for version in versions
+            for condition in version.readout["conditions"]  # type: ignore[index]
+        }
+    )
+    entries: list[tuple[str, int, str, str]] = []
+    for task in tasks:
+        for condition in conditions:
+            all_models = 0
+            for version in versions:
+                tokens = version.task_harness_tokens.get(task, {}).get(condition, 0)
+                all_models += tokens
+                entries.append(
+                    (
+                        f"{task} · {condition} · {version.tag}",
+                        tokens,
+                        _condition_color(condition, conditions),
+                        f"{tokens} tok",
+                    )
+                )
+            entries.append(
+                (
+                    f"{task} · {condition} · all models",
+                    all_models,
+                    _AGG_COLOR,
+                    f"{all_models} tok",
+                )
+            )
+    max_tokens = max((tokens for _, tokens, _, _ in entries), default=0)
+    rows = []
+    for label, tokens, color, text in entries:
+        rows.append(
+            (label, tokens / max_tokens if max_tokens else 0.0, color, text),
+        )
+    return _svg_hbars(rows)
+
+
+def _comparison_task_harness_token_table(versions: list[_Version]) -> str:
+    tasks = sorted({task for version in versions for task in version.scenarios})
+    conditions = sorted(
+        {
+            str(condition)
+            for version in versions
+            for condition in version.readout["conditions"]  # type: ignore[index]
+        }
+    )
+    header = "".join(f"<th>{html.escape(version.tag)}</th>" for version in versions)
+    header += "<th>all models</th>"
+    rows = []
+    for task in tasks:
+        for condition in conditions:
+            all_models = 0
+            values = []
+            for version in versions:
+                tokens = version.task_harness_tokens.get(task, {}).get(condition, 0)
+                all_models += tokens
+                values.append(f"<td>{tokens}</td>")
+            values.append(f"<td>{all_models}</td>")
+            rows.append(
+                f"<tr><th>{html.escape(task)} · {html.escape(condition)}</th>"
+                f"{''.join(values)}</tr>"
+            )
+    return (
+        f'<div class="tbl-wrap"><table><thead><tr><th>task × condition</th>{header}</tr></thead>'
+        f"<tbody>{''.join(rows)}</tbody></table></div>"
+    )
+
+
+def _comparison_section(versions: list[_Version]) -> str:
+    conditions = sorted(
+        {
+            str(condition)
+            for version in versions
+            for condition in version.readout["conditions"]  # type: ignore[union-attr]
+        }
+    )
+    bar_rows = []
+    for condition in conditions:
+        color = _condition_color(condition, conditions)
+        for version in versions:
+            successes, runs = version.condition_rates.get(condition, (0, 0))  # type: ignore[union-attr]
+            rate = successes / runs if runs else 0.0
+            bar_rows.append(
+                (
+                    f"{condition} · {version.tag}",
+                    rate,
+                    color,
+                    f"{successes}/{runs} ({rate * 100:.0f}%)",
+                )
+            )
+    header = "".join(
+        f"<th>{html.escape(version.tag)}</th>" for version in versions
+    )
+    condition_rows = []
+    for condition in conditions:
+        cells = []
+        for version in versions:
+            successes, runs = version.condition_rates.get(condition, (0, 0))  # type: ignore[union-attr]
+            cells.append(
+                f'<td style="{_rate_style(successes, runs)}">{successes}/{runs}</td>'
+            )
+        condition_rows.append(
+            f"<tr><th>{html.escape(condition)}</th>{''.join(cells)}</tr>"
+        )
+    totals_row = "".join(
+        f"<td>{version.totals['runs']} runs · {version.totals['tokens']} tok</td>"
+        for version in versions
+    )
+    task_table = _comparison_task_table(versions)
+    task_bars = _comparison_task_chart(versions)
+    task_token_table = _comparison_task_token_table(versions)
+    task_token_bars = _comparison_task_token_chart(versions)
+    task_harness_token_table = _comparison_task_harness_token_table(versions)
+    task_harness_token_bars = _comparison_task_harness_token_chart(versions)
+    harness_token_table = _comparison_mode_harness_token_table(versions)
+    harness_token_bars = _comparison_mode_harness_token_chart(versions)
+    return (
+        '<section id="comparison"><h2>Cross-version comparison</h2>'
+        '<div class="callout warn">Observed task-success rates, display-only — '
+        'no cross-version statistics or claims.</div>'
+        f"{_legend(conditions)}{_svg_hbars(bar_rows)}"
+        f'<div class="tbl-wrap"><table><thead><tr><th>condition</th>{header}</tr></thead>'
+        f"<tbody>{''.join(condition_rows)}"
+        f"<tr><th>totals</th>{totals_row}</tr></tbody></table></div>"
+        '<h3>Task-success rate by task/model</h3>'
+        f"{_version_legend(versions)}{task_bars}{task_table}"
+        '<h3>Provider tokens by task/model</h3>'
+        f"{_version_legend(versions)}{task_token_bars}{task_token_table}"
+        '<h3>Provider tokens by task × harness/model</h3>'
+        f"{_legend(conditions)}{task_harness_token_bars}{task_harness_token_table}"
+        '<h3>Provider tokens by mode/harness/model</h3>'
+        f"{_legend(conditions)}{harness_token_bars}{harness_token_table}"
+        "</section>"
+    )
+    conditions = sorted(
+        {
+            str(condition)
+            for version in versions
+            for condition in version.readout["conditions"]  # type: ignore[union-attr]
+        }
+    )
+    bar_rows = []
+    for condition in conditions:
+        color = _condition_color(condition, conditions)
+        for version in versions:
+            successes, runs = version.condition_rates.get(condition, (0, 0))  # type: ignore[union-attr]
+            rate = successes / runs if runs else 0.0
+            bar_rows.append(
+                (
+                    f"{condition} · {version.tag}",
+                    rate,
+                    color,
+                    f"{successes}/{runs} ({rate * 100:.0f}%)",
+                )
+            )
+    header = "".join(
+        f"<th>{html.escape(version.tag)}</th>" for version in versions
+    )
+    condition_rows = []
+    for condition in conditions:
+        cells = []
+        for version in versions:
+            successes, runs = version.condition_rates.get(condition, (0, 0))  # type: ignore[union-attr]
+            cells.append(
+                f'<td style="{_rate_style(successes, runs)}">{successes}/{runs}</td>'
+            )
+        condition_rows.append(
+            f"<tr><th>{html.escape(condition)}</th>{''.join(cells)}</tr>"
+        )
+    totals_row = "".join(
+        f"<td>{version.totals['runs']} runs · {version.totals['tokens']} tok</td>"
+        for version in versions
+    )
+    task_table = _comparison_task_table(versions)
+    task_bars = _comparison_task_chart(versions)
+    task_token_table = _comparison_task_token_table(versions)
+    task_token_bars = _comparison_task_token_chart(versions)
+    task_harness_token_table = _comparison_task_harness_token_table(versions)
+    task_harness_token_bars = _comparison_task_harness_token_chart(versions)
+    return (
+        '<section id="comparison"><h2>Cross-version comparison</h2>'
+        '<div class="callout warn">Observed task-success rates, display-only — '
+        "no cross-version statistics or claims.</div>"
+        f"{_legend(conditions)}{_svg_hbars(bar_rows)}"
+        f'<div class="tbl-wrap"><table><thead><tr><th>condition</th>{header}</tr></thead>'
+        f"<tbody>{''.join(condition_rows)}"
+        f"<tr><th>totals</th>{totals_row}</tr></tbody></table></div>"
+        '<h3>Task-success rate by task/model</h3>'
+        f"{_version_legend(versions)}{task_bars}{task_table}"
+        '<h3>Provider tokens by task/model</h3>'
+        f"{_version_legend(versions)}{task_token_bars}{task_token_table}"
+        '<h3>Provider tokens by task × harness/model</h3>'
+        f"{_legend(conditions)}{task_harness_token_bars}{task_harness_token_table}"
+        "</section>"
+    )
+
+
+def _rate_chart(version: _Version) -> str:
+    rows = []
+    for condition in version.conditions:
+        successes, runs = version.condition_rates.get(condition, (0, 0))
         rate = successes / runs if runs else 0.0
         rows.append(
             (
                 condition,
                 rate,
-                _condition_color(condition, conditions),
+                _condition_color(condition, version.conditions),
+                f"{successes}/{runs} ({rate * 100:.0f}%)",
+            )
+        )
+    return _svg_hbars(rows)
+
+
+def _task_rate_chart(version: _Version) -> str:
+    rows = []
+    for task in version.scenarios:
+        successes, runs = version.task_rates.get(task, (0, 0))
+        rate = successes / runs if runs else 0.0
+        rows.append(
+            (
+                task,
+                rate,
+                _version_color(version),
+                f"{successes}/{runs} ({rate * 100:.0f}%)",
+            )
+        )
+    return _svg_hbars(rows)
+
+
+def _task_harness_chart(version: _Version) -> str:
+    rows = []
+    for task, condition, successes, runs in version.task_harness_rows:
+        rate = successes / runs if runs else 0.0
+        rows.append(
+            (
+                f"{task} · {condition}",
+                rate,
+                _condition_color(condition, version.conditions),
                 f"{successes}/{runs} ({rate * 100:.0f}%)",
             )
         )
@@ -561,78 +1052,22 @@ def _cells_table(records: list[dict[str, object]]) -> str:
                 f"<td>{html.escape(str(success))}</td>"
                 f"<td>{int(cell.get('provider_requests') or 0)}</td>"
                 f"<td>{int(cell.get('provider_tokens') or 0)}</td>"
-                f"<td>${_decimal(cell.get('cost_usd') or 0)}</td>"
                 f"<td>{duration:.1f}</td>"
                 "</tr>"
             )
     return (
         "<details><summary>All cells</summary>"
-        '<div class="tbl-wrap"><table><thead><tr><th>run</th><th>cell</th>'
+        '<div class=\"tbl-wrap\"><table><thead><tr><th>run</th><th>cell</th>'
         "<th>disposition</th><th>reason</th><th>task_success</th><th>requests</th>"
-        "<th>tokens</th><th>cost</th><th>duration s</th></tr></thead>"
+        "<th>tokens</th><th>duration s</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></div></details>"
     )
 
 
-# --------------------------------------------------------------------------
-# cross-version comparison (observed rates only, display-only)
-
-
-def _comparison_section(versions: list[_Version]) -> str:
-    conditions = sorted(
-        {
-            str(condition)
-            for version in versions
-            for condition in version.readout["conditions"]  # type: ignore[union-attr]
-        }
-    )
-    bar_rows = []
-    for condition in conditions:
-        color = _condition_color(condition, conditions)
-        for version in versions:
-            successes, runs = version.totals["rates"].get(condition, (0, 0))  # type: ignore[union-attr]
-            rate = successes / runs if runs else 0.0
-            bar_rows.append(
-                (
-                    f"{condition} · {version.tag}",
-                    rate,
-                    color,
-                    f"{successes}/{runs} ({rate * 100:.0f}%)",
-                )
-            )
-    header = "".join(
-        f"<th>{html.escape(version.tag)}</th>" for version in versions
-    )
-    condition_rows = []
-    for condition in conditions:
-        cells = []
-        for version in versions:
-            successes, runs = version.totals["rates"].get(condition, (0, 0))  # type: ignore[union-attr]
-            cells.append(
-                f'<td style="{_rate_style(successes, runs)}">{successes}/{runs}</td>'
-            )
-        condition_rows.append(
-            f"<tr><th>{html.escape(condition)}</th>{''.join(cells)}</tr>"
-        )
-    totals_row = "".join(
-        f"<td>{version.totals['runs']} runs · {version.totals['tokens']} tok"
-        f" · ${version.totals['cost']}</td>"
-        for version in versions
-    )
-    return (
-        '<section id="comparison"><h2>Cross-version comparison</h2>'
-        '<div class="callout warn">Observed task-success rates, display-only — '
-        "no cross-version statistics or claims.</div>"
-        f"{_legend(conditions)}{_svg_hbars(bar_rows)}"
-        f'<div class="tbl-wrap"><table><thead><tr><th>condition</th>{header}</tr></thead>'
-        f"<tbody>{''.join(condition_rows)}"
-        f"<tr><th>totals</th>{totals_row}</tr></tbody></table></div>"
-        "</section>"
-    )
-
 
 # --------------------------------------------------------------------------
 # page assembly
+
 
 _STYLE = """
 :root {
@@ -721,14 +1156,12 @@ def _hero(title: str, versions: list[_Version]) -> str:
     cells = sum(int(version.totals["cells"]) for version in versions)  # type: ignore[arg-type]
     requests = sum(int(version.totals["requests"]) for version in versions)  # type: ignore[arg-type]
     tokens = sum(int(version.totals["tokens"]) for version in versions)  # type: ignore[arg-type]
-    cost = sum((version.totals["cost"] for version in versions), Decimal(0))  # type: ignore[misc]
     items = (
         (str(len(versions)), "versions"),
         (str(runs), "sealed runs"),
         (str(cells), "valid cells"),
         (str(requests), "provider requests"),
         (str(tokens), "provider tokens"),
-        (f"${cost}", "derived cost"),
     )
     meta = "".join(
         f'<div class="meta-item"><div class="val">{html.escape(value)}</div>'
@@ -756,16 +1189,43 @@ def _version_section(version: _Version) -> str:
         f'<span class="chip chip-blue">blocks {readout["block_count"]}</span>'
         f'<span class="chip chip-blue">cells {readout["data_quality"]["cells"]}</span>'  # type: ignore[index]
         f'<span class="chip chip-blue">missing task_success {readout["data_quality"]["missing_task_success"]}</span>'  # type: ignore[index]
-        f'<span class="chip">margins (annotation): task_success ±{margins["task_success_worthwhile_pp"]} pp'  # type: ignore[index]
-        f' · regression harm {margins["regression_harm_pp"]} pp</span>'  # type: ignore[index]
+        f'<span class="chip">margins (annotation): task_success ±{margins["task_success_worthwhile_pp"]} pp</span>'  # type: ignore[index]
         "</div>"
         f"{_token_warning_callout(readout)}"
         f"<h3>Runs</h3>{_runs_table(version.records)}"
-        f"<h3>Task-success rate by condition</h3>{_legend(conditions)}{_rate_chart(readout)}"
+        f"<h3>Provider tokens by run</h3>{_run_token_chart(version)}"
+        f"<h3>Provider tokens by task</h3>{_task_token_chart(version)}"
+        f"<h3>Provider tokens by task × harness</h3>{_task_harness_token_chart(version)}"
+        f"<h3>Provider tokens by mode/harness</h3>{_harness_token_chart(version)}"
+        f"<h3>Task-success rate by condition</h3>{_legend(conditions)}{_rate_chart(version)}"
+        f"<h3>Task-success rate by task/model</h3>{_task_rate_chart(version)}"
         f"<h3>Task success by scenario</h3>{_matrix_table(readout)}"
-        f"<h3>Paired task-success differences (pp, 95% interval)</h3>"
-        f"{_pair_whisker_chart(readout)}"
-        f"<h3>Paired contrasts (pooled over blocks)</h3>{_pairs_table(readout)}"
+        f"<h3>Task-success rate by task × harness</h3>{_legend(conditions)}{_task_harness_chart(version)}"
+        f"{_cells_table(version.records)}"
+        f"{_internal_identities(version)}"
+        "</section>"
+    )
+    readout = version.readout
+    conditions = [str(item) for item in readout["conditions"]]  # type: ignore[index]
+    margins = readout["reference_margins"]
+    return (
+        f'<section id="v{version.index}">'
+        f"<h2>Version {version.index}: {version.heading}</h2>"
+        f'<div class="legend">'
+        f'<span class="chip chip-blue">blocks {readout["block_count"]}</span>'
+        f'<span class="chip chip-blue">cells {readout["data_quality"]["cells"]}</span>'  # type: ignore[index]
+        f'<span class="chip chip-blue">missing task_success {readout["data_quality"]["missing_task_success"]}</span>'  # type: ignore[index]
+        f'<span class="chip">margins (annotation): task_success ±{margins["task_success_worthwhile_pp"]} pp</span>'  # type: ignore[index]
+        "</div>"
+        f"{_token_warning_callout(readout)}"
+        f"<h3>Runs</h3>{_runs_table(version.records)}"
+        f'<h3>Provider tokens by run</h3>{_run_token_chart(version)}'
+        f'<h3>Provider tokens by task</h3>{_task_token_chart(version)}'
+        f'<h3>Provider tokens by task × harness</h3>{_task_harness_token_chart(version)}'
+        f'<h3>Task-success rate by condition</h3>{_legend(conditions)}{_rate_chart(version)}'
+        f'<h3>Task-success rate by task/model</h3>{_task_rate_chart(version)}'
+        f'<h3>Task success by scenario</h3>{_matrix_table(readout)}'
+        f'<h3>Task-success rate by task × harness</h3>{_legend(conditions)}{_task_harness_chart(version)}'
         f"{_cells_table(version.records)}"
         f"{_internal_identities(version)}"
         "</section>"

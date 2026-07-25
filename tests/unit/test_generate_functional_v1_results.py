@@ -6,7 +6,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "generate-functional-v1-results"
 _CONDITIONS = ("omp", "opencode", "hermes", "raw-api")
@@ -108,6 +107,20 @@ def test_discovers_runs_and_writes_one_readout_per_manifest(tmp_path: Path) -> N
         )
         assert payload["authority"] == "none"
         assert (output / f"readout-{manifest_hex}.md").is_file()
+
+
+def test_dashboard_contains_inline_svgs(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    manifest_hex = "a" * 64
+    _write_record(home, "run-a", manifest_hex)
+    _write_record(home, "run-b", manifest_hex)
+    output = home / "reports"
+
+    completed = _run("--home", str(home), "--output", str(output))
+    assert completed.returncode == 0, completed.stderr
+
+    html = (output / "dashboard.html").read_text(encoding="utf-8")
+    assert html.count("<svg ") >= 3
 
 
 def test_rejects_tampered_run_record_before_writing(tmp_path: Path) -> None:

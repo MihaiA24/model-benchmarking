@@ -132,33 +132,42 @@ def test_versions_render_as_one_section_per_manifest(tmp_path: Path) -> None:
 
 
 def test_charts_render_as_inline_svg_per_version(tmp_path: Path) -> None:
-    page = build_dashboard(_two_runs(tmp_path), "Results")
+    page = build_dashboard(_two_runs(tmp_path), 'Results')
 
-    # Rate bars + whisker chart, all inline SVG, zero JavaScript.
-    assert page.count("<svg ") == 2
-    assert "Task-success rate by condition" in page
-    assert "Paired task-success differences" in page
-    assert "<script" not in page
-    # omp pooled 2/2 on python out of 8 blocks -> labeled 2/8 (25%).
-    assert "2/8 (25%)" in page
-    assert 'class="legend"' in page
-
+    # Rate bars + token bars + scenario/harness charts, all inline SVG, zero JavaScript.
+    assert page.count('<svg ') == 7
+    assert 'Provider tokens by run' in page
+    assert 'Provider tokens by task' in page
+    assert 'Provider tokens by task × harness' in page
+    assert 'Provider tokens by mode/harness' in page
+    assert 'Task-success rate by task/model' in page
+    assert 'Task-success rate by task × harness' in page
+    assert 'Task-success rate by condition' in page
+    assert '<script' not in page
 
 def test_cross_version_comparison_appears_only_with_two_versions(
     tmp_path: Path,
 ) -> None:
-    first = _two_runs(tmp_path, "functional-v1-manifest:sha256:" + "a" * 64)
+    first = _two_runs(tmp_path, 'functional-v1-manifest:sha256:' + 'a' * 64)
 
-    single = build_dashboard(first, "Results")
-    assert "Cross-version comparison" not in single
+    single = build_dashboard(first, 'Results')
+    assert 'Cross-version comparison' not in single
 
-    second = _two_runs(tmp_path, "functional-v1-manifest:sha256:" + "c" * 64)
-    page = build_dashboard(first + second, "Results")
+    second = _two_runs(tmp_path, 'functional-v1-manifest:sha256:' + 'c' * 64)
+    page = build_dashboard(first + second, 'Results')
 
-    assert "Cross-version comparison" in page
-    assert "display-only" in page
-    assert "omp · v1" in page and "omp · v2" in page
-    assert 'href="#comparison"' in page
+    assert 'Cross-version comparison' in page
+    assert 'display-only' in page
+    assert 'omp · v1' in page and 'omp · v2' in page
+    assert '<h3>Provider tokens by task/model</h3>' in page
+    assert '<h3>Provider tokens by task × harness/model</h3>' in page
+    assert '<h3>Provider tokens by mode/harness/model</h3>' in page
+    assert 'all models' in page
+    assert '16000 tok' in page
+    assert '8000 tok' in page
+    assert '#comparison' in page
+    assert '2/8 (25%)' in page
+    assert 'class="legend"' in page
 
 
 def test_presentation_template_elements_render(tmp_path: Path) -> None:
