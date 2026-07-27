@@ -423,6 +423,22 @@ path.
 Each invocation replaces prior generated dashboard/readout files in that directory while
 preserving unrelated files.
 
+The dashboard starts with a harness comparison across every selected model and test. Strict
+`task_success` is the quality endpoint; provider tokens break exact quality ties only. The
+`raw-api` condition remains visible as a baseline but is excluded from harness selection.
+Per-model and per-test matrices retain the denominators and mean tokens behind the observed
+leader. This comparison is descriptive and does not change the no-claims boundary.
+
+Export the same comparison plus exact source Run Records as reusable canonical JSON:
+
+```sh
+scripts/export-functional-v1-comparison
+```
+
+The default output is `.model-benchmark/reports/comparison.json`. Pass record paths,
+`--output`, or `--dashboard` to control the self-contained handoff. Its fields and selection
+rule are documented in [`comparison-v1-handoff.md`](../comparison-v1-handoff.md).
+
 To report only selected runs or choose another destination, pass their sealed records:
 
 ```sh

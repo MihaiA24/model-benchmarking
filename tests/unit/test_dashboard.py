@@ -107,7 +107,7 @@ def _two_runs(tmp_path: Path, manifest: str | None = None) -> list[Path]:
     ]
 
 
-def test_page_carries_banner_runs_matrix_and_pairs(tmp_path: Path) -> None:
+def test_page_carries_banner_runs_matrix_and_harness_comparison(tmp_path: Path) -> None:
     page = build_dashboard(_two_runs(tmp_path), "Results")
 
     assert "no claims" in page
@@ -116,7 +116,7 @@ def test_page_carries_banner_runs_matrix_and_pairs(tmp_path: Path) -> None:
         assert f"<th>{condition}</th>" in page
     # omp succeeded on python in both runs: matrix entry 2/2 exists.
     assert ">2/2<" in page
-    assert "omp vs opencode" in page
+    assert "Harness quality and token comparison" in page
     assert "<summary>All cells</summary>" in page
 
 
@@ -127,47 +127,46 @@ def test_versions_render_as_one_section_per_manifest(tmp_path: Path) -> None:
     page = build_dashboard(first + second, "Results")
 
     assert "Version 1:" in page and "Version 2:" in page
-    assert page.count("Paired contrasts") == 2
+    assert page.count('id="comparison"') == 1
     assert ("a" * 64) in page and ("c" * 64) in page
 
 
 def test_charts_render_as_inline_svg_per_version(tmp_path: Path) -> None:
-    page = build_dashboard(_two_runs(tmp_path), 'Results')
+    page = build_dashboard(_two_runs(tmp_path), "Results")
 
-    # Rate bars + token bars + scenario/harness charts, all inline SVG, zero JavaScript.
-    assert page.count('<svg ') == 7
-    assert 'Provider tokens by run' in page
-    assert 'Provider tokens by task' in page
-    assert 'Provider tokens by task × harness' in page
-    assert 'Provider tokens by mode/harness' in page
-    assert 'Task-success rate by task/model' in page
-    assert 'Task-success rate by task × harness' in page
-    assert 'Task-success rate by condition' in page
-    assert '<script' not in page
+    # One tradeoff plot plus the per-version rate/token charts; zero JavaScript.
+    assert page.count("<svg ") == 8
+    assert 'aria-label="Task success versus mean provider tokens"' in page
+    assert "Provider tokens by run" in page
+    assert "Provider tokens by test" in page
+    assert "Provider tokens by test × harness" in page
+    assert "Provider tokens by harness" in page
+    assert "Task-success rate by test" in page
+    assert "Task-success rate by test × harness" in page
+    assert "Task-success rate by condition" in page
+    assert "<script" not in page
 
-def test_cross_version_comparison_appears_only_with_two_versions(
+def test_harness_comparison_appears_with_one_or_many_models(
     tmp_path: Path,
 ) -> None:
-    first = _two_runs(tmp_path, 'functional-v1-manifest:sha256:' + 'a' * 64)
+    first = _two_runs(tmp_path, "functional-v1-manifest:sha256:" + "a" * 64)
 
-    single = build_dashboard(first, 'Results')
-    assert 'Cross-version comparison' not in single
+    single = build_dashboard(first, "Results")
+    assert "Harness quality and token comparison" in single
+    assert "Observed leader" in single
+    assert "Quality first" in single
+    assert "raw-api" in single and "baseline" in single
+    assert "2/8" in single
 
-    second = _two_runs(tmp_path, 'functional-v1-manifest:sha256:' + 'c' * 64)
-    page = build_dashboard(first + second, 'Results')
+    second = _two_runs(tmp_path, "functional-v1-manifest:sha256:" + "c" * 64)
+    page = build_dashboard(first + second, "Results")
 
-    assert 'Cross-version comparison' in page
-    assert 'display-only' in page
-    assert 'omp · v1' in page and 'omp · v2' in page
-    assert '<h3>Provider tokens by task/model</h3>' in page
-    assert '<h3>Provider tokens by task × harness/model</h3>' in page
-    assert '<h3>Provider tokens by mode/harness/model</h3>' in page
-    assert 'all models' in page
-    assert '16000 tok' in page
-    assert '8000 tok' in page
-    assert '#comparison' in page
-    assert '2/8 (25%)' in page
-    assert 'class="legend"' in page
+    assert page.count("Harness quality and token comparison") == 1
+    assert "By model" in page and "By test" in page
+    assert "v1" in page and "v2" in page
+    assert "4/16" in page
+    assert '<a href="#comparison">Comparison</a>' in page
+    assert "Descriptive result, not a benchmark claim." in page
 
 
 def test_presentation_template_elements_render(tmp_path: Path) -> None:
@@ -287,8 +286,8 @@ def test_named_versions_replace_hashes_in_headings_and_nav(tmp_path: Path) -> No
     assert "Version 1: Production baseline" in page
     assert "Version 2: Candidate v2" in page
     assert '<a href="#v1">Production baseline</a>' in page
-    # Comparison bars and table headers carry labels, not digests.
-    assert "omp · Production baseline" in page
+    # The by-model comparison carries labels, not digests.
+    assert "<th>Production baseline</th>" in page
     assert "<th>Candidate v2</th>" in page
     # The sealed identities stay reachable in the internal drawer.
     assert "Internal identities" in page

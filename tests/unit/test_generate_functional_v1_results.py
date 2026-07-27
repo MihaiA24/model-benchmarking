@@ -100,7 +100,7 @@ def test_discovers_runs_and_writes_one_readout_per_manifest(tmp_path: Path) -> N
     assert not stale.exists()
     assert note.read_text(encoding="utf-8") == "keep"
     assert (output / "dashboard.html").read_text().startswith("<!doctype html>")
-    assert "Cross-version comparison" in (output / "dashboard.html").read_text()
+    assert "Harness quality and token comparison" in (output / "dashboard.html").read_text()
     for manifest_hex in (first_hex, second_hex):
         payload = json.loads(
             (output / f"readout-{manifest_hex}.json").read_text(encoding="utf-8")

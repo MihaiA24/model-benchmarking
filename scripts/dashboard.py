@@ -4,9 +4,9 @@ One self-contained HTML page from ``run-record.json`` paths (issue #109).
 Records are grouped by ``manifest_identity`` — the benchmark's version key —
 and every group is validated and analyzed by ``scripts/readout.py``'s
 ``build_readout`` (same fail-closed rules, same statistics); the dashboard
-adds presentation only: a hero summary, tables, inline-SVG charts, and a
-display-only cross-version comparison of observed rates. stdlib-only, zero
-JavaScript, deterministic output bytes, every record field escaped.
+adds presentation only: a hero summary, a quality-first harness comparison by model
+and test, tables, and inline-SVG charts. stdlib-only, zero JavaScript,
+deterministic output bytes, every record field escaped.
 
 Human-friendly version names come from an optional ``--names`` JSON file
 mapping a manifest-identity prefix (>= 8 hex chars, with or without the
@@ -29,6 +29,8 @@ import json
 import sys
 from pathlib import Path
 
+from model_benchmark.analysis.comparison import ComparisonGroup, build_comparison
+
 try:  # imported as scripts.dashboard (tests) or executed from scripts/
     from scripts.readout import ReadoutError, build_readout, load_sealed_run_record
 except ImportError:  # pragma: no cover - script-execution fallback
@@ -37,10 +39,10 @@ except ImportError:  # pragma: no cover - script-execution fallback
 
 _BANNER = "Diagnostic readout — no claims. Reference margins are annotation only."
 _KNOWN_COLORS = {
-    "omp": "#2e86de",
-    "opencode": "#d97706",
-    "hermes": "#16a34a",
-    "raw-api": "#8b5cf6",
+    "omp": "#4f46e5",
+    "opencode": "#f59e0b",
+    "hermes": "#10b981",
+    "raw-api": "#a855f7",
 }
 _VERSION_COLORS = (
     "#2563eb", "#db2777", "#16a34a", "#0ea5e9",
@@ -48,7 +50,6 @@ _VERSION_COLORS = (
     "#1d4ed8", "#ca8a04", "#9333ea", "#0d9488",
 )
 _EXTRA_COLORS = ("#e15759", "#76b7b2", "#edc948", "#b07aa1")
-_AGG_COLOR = "#475569"
 _DISPOSITION_CLASS = {
     "valid_completed": "ok",
     "valid_limit_outcome": "warn",
@@ -430,7 +431,7 @@ def _version_color(version: _Version) -> str:
 # per-version fragments
 
 
-def _minibar(value: float | int, maximum: float | int) -> str:
+def _minibar(value: float, maximum: float) -> str:
     percent = float(value) / float(maximum) * 100 if maximum else 0.0
     return f'<div class="mini"><i style="width:{percent:.1f}%"></i></div>'
 
@@ -515,10 +516,10 @@ def _internal_identities(version: _Version) -> str:
         if isinstance(entry, dict)
     }
     rows = [
-        "<tr><th>manifest</th>"
-        f"<td colspan=\"2\"><code>{html.escape(version.manifest)}</code></td></tr>",
-        "<tr><th>resolved manifest</th>"
-        f"<td colspan=\"2\"><code>{html.escape(str(version.readout['resolved_manifest_identity']))}</code></td></tr>",
+        ("<tr><th>manifest</th>"
+        f"<td colspan=\"2\"><code>{html.escape(version.manifest)}</code></td></tr>"),
+        ("<tr><th>resolved manifest</th>"
+        f"<td colspan=\"2\"><code>{html.escape(str(version.readout['resolved_manifest_identity']))}</code></td></tr>"),
     ]
     for number, record in enumerate(version.records, start=1):
         run_id = str(record["run_id"])
@@ -566,13 +567,6 @@ def _matrix_table(readout: dict[str, object]) -> str:
 
 
 
-def _version_legend(versions: list[_Version]) -> str:
-    chips = "".join(
-        f'<span class="chip"><i style="background:{_version_color(version)}"></i>'
-        f"{html.escape(version.tag)}</span>"
-        for version in versions
-    )
-    return f"<div class=\"legend\">{chips}</div>"
 
 
 def _run_token_chart(version: _Version) -> str:
@@ -647,341 +641,229 @@ def _harness_token_chart(version: _Version) -> str:
     return _svg_hbars(rows)
 
 
-def _comparison_mode_harness_token_chart(versions: list[_Version]) -> str:
-    conditions = sorted(
-        {
-            str(condition)
-            for version in versions
-            for condition in version.readout["conditions"]  # type: ignore[index]
-        }
-    )
-    entries: list[tuple[str, int, str, str]] = []
-    for condition in conditions:
-        all_models = 0
-        for version in versions:
-            tokens = version.harness_tokens.get(condition, 0)
-            all_models += tokens
-            entries.append(
-                (
-                    f"{condition} · {version.tag}",
-                    tokens,
-                    _condition_color(condition, conditions),
-                    f"{tokens} tok",
-                )
-            )
-        entries.append(
-            (f"{condition} · all models", all_models, _AGG_COLOR, f"{all_models} tok")
-        )
-    max_tokens = max((tokens for _, tokens, _, _ in entries), default=0)
-    rows = []
-    for label, tokens, color, text in entries:
-        rows.append(
-            (label, tokens / max_tokens if max_tokens else 0.0, color, text),
-        )
-    return _svg_hbars(rows)
+def _scope_metrics(scope: dict[str, object]) -> list[dict[str, object]]:
+    metrics = scope.get("harnesses")
+    if not isinstance(metrics, list):
+        return []
+    return [metric for metric in metrics if isinstance(metric, dict)]
 
 
-def _comparison_mode_harness_token_table(versions: list[_Version]) -> str:
-    conditions = sorted(
-        {
-            str(condition)
-            for version in versions
-            for condition in version.readout["conditions"]  # type: ignore[index]
-        }
+def _metric(scope: dict[str, object], condition: str) -> dict[str, object] | None:
+    return next(
+        (
+            metric
+            for metric in _scope_metrics(scope)
+            if metric.get("condition") == condition
+        ),
+        None,
     )
-    header = "".join(f"<th>{html.escape(version.tag)}</th>" for version in versions)
-    header += "<th>all models</th>"
-    rows = []
-    for condition in conditions:
-        all_models = 0
-        values = []
-        for version in versions:
-            tokens = version.harness_tokens.get(condition, 0)
-            all_models += tokens
-            values.append(f"<td>{tokens}</td>")
-        values.append(f"<td>{all_models}</td>")
-        rows.append(f"<tr><th>{html.escape(condition)}</th>{''.join(values)}</tr>")
+
+
+def _percent(metric: dict[str, object]) -> float:
+    try:
+        return float(metric.get("task_success_rate") or 0) * 100
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _mean_tokens(metric: dict[str, object]) -> float:
+    try:
+        return float(metric.get("provider_tokens_per_cell") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _selection_card(scope: dict[str, object]) -> str:
+    selection = scope.get("selection")
+    if not isinstance(selection, dict):
+        return ""
+    condition = selection.get("condition")
+    chosen = _metric(scope, str(condition)) if condition is not None else None
+    if selection.get("status") == "selected" and chosen is not None:
+        leader = html.escape(str(condition))
+        result = (
+            f"{chosen.get('task_successes')}/{chosen.get('cells')} task successes"
+            f" · {_mean_tokens(chosen):,.0f} mean tokens/test"
+        )
+    else:
+        choices = selection.get("conditions")
+        values = choices if isinstance(choices, list) else []
+        leader = "No unique observed leader"
+        result = "Exact tie: " + ", ".join(html.escape(str(item)) for item in values)
+    token_minimum = selection.get("token_minimum")
+    minimum = token_minimum if isinstance(token_minimum, list) else []
+    minimum_text = ", ".join(str(item) for item in minimum) or "—"
     return (
-        f'<div class="tbl-wrap"><table><thead><tr><th>condition</th>{header}</tr></thead>'
-        f"<tbody>{''.join(rows)}</tbody></table></div>"
+        '<div class="decision-card primary"><div class="eyebrow">Observed leader</div>'
+        f'<div class="decision-value">{leader}</div><div class="decision-note">{result}</div></div>'
+        '<div class="decision-card"><div class="eyebrow">Lowest token use</div>'
+        f'<div class="decision-value">{html.escape(minimum_text)}</div>'
+        '<div class="decision-note">Eligible harnesses only · mean provider tokens/test</div></div>'
+        '<div class="decision-card"><div class="eyebrow">Selection rule</div>'
+        '<div class="decision-value small">Quality first</div>'
+        '<div class="decision-note">Maximize strict task success; use tokens only to break exact quality ties.</div></div>'
     )
 
 
-def _comparison_task_chart(versions: list[_Version]) -> str:
-    tasks = sorted({task for version in versions for task in version.scenarios})
-    rows = []
-    for task in tasks:
-        for version in versions:
-            successes, runs = version.task_rates.get(task, (0, 0))  # type: ignore[union-attr]
-            rate = successes / runs if runs else 0.0
-            rows.append(
-                (
-                    f"{task} · {version.tag}",
-                    rate,
-                    _version_color(version),
-                    f"{successes}/{runs} ({rate * 100:.0f}%)",
-                )
-            )
-    return _svg_hbars(rows)
+def _quality_token_plot(scope: dict[str, object]) -> str:
+    metrics = _scope_metrics(scope)
+    if not metrics:
+        return ""
+    width, height = 720, 340
+    left, right, top, bottom = 84, 34, 32, 64
+    plot_width = width - left - right
+    plot_height = height - top - bottom
+    max_tokens = max((_mean_tokens(metric) for metric in metrics), default=0.0) or 1.0
+    parts = [
+        (
+            f'<svg class="tradeoff" viewBox="0 0 {width} {height}" width="100%" role="img" '
+            'aria-label="Task success versus mean provider tokens" xmlns="http://www.w3.org/2000/svg">'
+        ),
+        (
+            '<defs>'
+            '<linearGradient id="tradeoff-background" x1="0" y1="0" x2="1" y2="1">'
+            '<stop offset="0" stop-color="#eef2ff"/>'
+            '<stop offset="0.52" stop-color="#ecfeff"/>'
+            '<stop offset="1" stop-color="#fff7ed"/>'
+            '</linearGradient>'
+            '<filter id="point-shadow" x="-80%" y="-80%" width="260%" height="260%">'
+            '<feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#0f172a" flood-opacity=".24"/>'
+            '</filter>'
+            '</defs>'
+        ),
+        f'<rect x="{left}" y="{top}" width="{plot_width}" height="{plot_height}" rx="16" fill="url(#tradeoff-background)" class="plot-frame"/>',
+    ]
+    for percent in (0, 25, 50, 75, 100):
+        y = top + plot_height * (1 - percent / 100)
+        parts.append(
+            f'<line x1="{left}" x2="{width - right}" y1="{y:.1f}" y2="{y:.1f}" class="grid"/>'
+            f'<text x="{left - 11}" y="{y + 4:.1f}" text-anchor="end" class="axis">{percent}%</text>'
+        )
+    for fraction in (0.25, 0.5, 0.75):
+        x = left + plot_width * fraction
+        parts.append(
+            f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{top}" y2="{top + plot_height}" class="grid vertical"/>'
+        )
+    conditions = [str(metric.get("condition")) for metric in metrics]
+    for metric in metrics:
+        condition = str(metric.get("condition"))
+        color = _condition_color(condition, conditions)
+        x = left + (_mean_tokens(metric) / max_tokens) * plot_width
+        y = top + (1 - _percent(metric) / 100) * plot_height
+        baseline = metric.get("role") == "baseline"
+        opacity = "0.48" if baseline else "1"
+        halo_opacity = "0.08" if baseline else "0.16"
+        parts.append(
+            f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{y + 12:.1f}" y2="{top + plot_height}" stroke="{color}" class="point-stem" opacity="{halo_opacity}"/>'
+            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="17" fill="{color}" opacity="{halo_opacity}"/>'
+            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="9" fill="{color}" opacity="{opacity}" class="tradeoff-point" filter="url(#point-shadow)"/>'
+            f'<text x="{x + 14:.1f}" y="{y + 5:.1f}" fill="{color}" class="tradeoff-label" opacity="{opacity}">{html.escape(condition)}</text>'
+        )
+    parts.append(
+        f'<text x="{left + plot_width / 2:.1f}" y="{height - 13}" text-anchor="middle" class="axis axis-title">mean provider tokens per test →</text>'
+        f'<text transform="translate(20 {top + plot_height / 2:.1f}) rotate(-90)" text-anchor="middle" class="axis axis-title">task success ↑</text>'
+        "</svg>"
+    )
+    return "".join(parts)
 
 
-def _comparison_task_table(versions: list[_Version]) -> str:
-    tasks = sorted({task for version in versions for task in version.scenarios})
-    header = "".join(f"<th>{html.escape(version.tag)}</th>" for version in versions)
+def _comparison_table(scope: dict[str, object]) -> str:
+    selection = scope.get("selection")
+    selected = selection.get("condition") if isinstance(selection, dict) else None
+    pareto = scope.get("pareto_front")
+    frontier = {str(item) for item in pareto} if isinstance(pareto, list) else set()
+    model_selections = scope.get("model_selections")
+    wins = model_selections if isinstance(model_selections, dict) else {}
     rows = []
-    for task in tasks:
+    for metric in _scope_metrics(scope):
+        condition = str(metric.get("condition"))
+        role = str(metric.get("role"))
+        if condition == selected:
+            row_class = "leader-row"
+        elif role == "baseline":
+            row_class = "baseline-row"
+        else:
+            row_class = ""
+        role_class = "chip-blue" if role == "harness" else ""
+        per_success = metric.get("provider_tokens_per_success")
+        per_success_text = f"{float(per_success):,.0f}" if per_success is not None else "—"
+        rows.append(
+            f'<tr class="{row_class}"><th>{html.escape(condition)}</th>'
+            f'<td><span class="chip {role_class}">{html.escape(role)}</span></td>'
+            f'<td><strong>{metric.get("task_successes")}/{metric.get("cells")}</strong> ({_percent(metric):.1f}%)</td>'
+            f'<td>{_mean_tokens(metric):,.0f}</td>'
+            f'<td>{per_success_text}</td>'
+            f'<td>${float(metric.get("derived_cost_usd_per_cell") or 0):,.4f}</td>'
+            f'<td>{float(metric.get("mean_duration_seconds") or 0):,.1f}s</td>'
+            f'<td>{"yes" if condition in frontier else "—"}</td>'
+            f'<td>{wins.get(condition, 0)}</td></tr>'
+        )
+    return (
+        '<div class="tbl-wrap"><table class="comparison-table"><thead><tr><th>condition</th>'
+        '<th>role</th><th>strict task success</th><th>mean tokens/test</th>'
+        '<th>tokens/success</th><th>mean cost/test</th><th>mean duration</th>'
+        '<th>Pareto</th><th>models led</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div>'
+    )
+
+
+def _scope_matrix(
+    scopes: list[dict[str, object]], label_key: str, first_heading: str
+) -> str:
+    conditions = (
+        [str(metric.get("condition")) for metric in _scope_metrics(scopes[0])]
+        if scopes
+        else []
+    )
+    header = "".join(f'<th>{html.escape(condition)}</th>' for condition in conditions)
+    rows = []
+    for scope in scopes:
         values = []
-        for version in versions:
-            successes, runs = version.task_rates.get(task, (0, 0))  # type: ignore[union-attr]
+        for condition in conditions:
+            metric = _metric(scope, condition)
+            if metric is None:
+                values.append("<td>—</td>")
+                continue
             values.append(
-                f'<td style="{_rate_style(successes, runs)}">{successes}/{runs}</td>'
+                f'<td><strong>{metric.get("task_successes")}/{metric.get("cells")}</strong>'
+                f'<span class="cell-note">{_mean_tokens(metric):,.0f} tok/test</span></td>'
             )
-        rows.append(f"<tr><th>{html.escape(task)}</th>{''.join(values)}</tr>")
-    return (
-        f'<div class="tbl-wrap"><table><thead><tr><th>task</th>{header}</tr></thead>'
-        f"<tbody>{''.join(rows)}</tbody></table></div>"
-    )
-
-
-def _comparison_task_token_chart(versions: list[_Version]) -> str:
-    tasks = sorted({task for version in versions for task in version.scenarios})
-    entries: list[tuple[str, int, str, str]] = []
-    for task in tasks:
-        all_models = 0
-        for version in versions:
-            tokens = version.task_tokens.get(task, 0)
-            all_models += tokens
-            entries.append(
-                (f"{task} · {version.tag}", tokens, _version_color(version), f"{tokens} tok")
-            )
-        entries.append((f"{task} · all models", all_models, _AGG_COLOR, f"{all_models} tok"))
-    max_tokens = max((tokens for _, tokens, _, _ in entries), default=0)
-    rows = []
-    for label, tokens, color, text in entries:
+        selection = scope.get("selection")
+        winner = selection.get("condition") if isinstance(selection, dict) else None
+        winner_text = str(winner) if winner is not None else "tie"
         rows.append(
-            (label, tokens / max_tokens if max_tokens else 0.0, color, text),
+            f'<tr><th>{html.escape(str(scope.get(label_key)))}</th>{"".join(values)}'
+            f'<td><strong>{html.escape(winner_text)}</strong></td></tr>'
         )
-    return _svg_hbars(rows)
-
-
-def _comparison_task_token_table(versions: list[_Version]) -> str:
-    tasks = sorted({task for version in versions for task in version.scenarios})
-    header = "".join(f"<th>{html.escape(version.tag)}</th>" for version in versions)
-    header += "<th>all models</th>"
-    rows = []
-    for task in tasks:
-        all_models = 0
-        values = []
-        for version in versions:
-            tokens = version.task_tokens.get(task, 0)
-            all_models += tokens
-            values.append(f"<td>{tokens}</td>")
-        values.append(f"<td>{all_models}</td>")
-        rows.append(f"<tr><th>{html.escape(task)}</th>{''.join(values)}</tr>")
     return (
-        f'<div class="tbl-wrap"><table><thead><tr><th>task</th>{header}</tr></thead>'
-        f"<tbody>{''.join(rows)}</tbody></table></div>"
+        f'<div class="tbl-wrap"><table><thead><tr><th>{html.escape(first_heading)}</th>{header}'
+        '<th>observed leader</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div>'
     )
 
 
-def _comparison_task_harness_token_chart(versions: list[_Version]) -> str:
-    tasks = sorted({task for version in versions for task in version.scenarios})
-    conditions = sorted(
-        {
-            str(condition)
-            for version in versions
-            for condition in version.readout["conditions"]  # type: ignore[index]
-        }
-    )
-    entries: list[tuple[str, int, str, str]] = []
-    for task in tasks:
-        for condition in conditions:
-            all_models = 0
-            for version in versions:
-                tokens = version.task_harness_tokens.get(task, {}).get(condition, 0)
-                all_models += tokens
-                entries.append(
-                    (
-                        f"{task} · {condition} · {version.tag}",
-                        tokens,
-                        _condition_color(condition, conditions),
-                        f"{tokens} tok",
-                    )
-                )
-            entries.append(
-                (
-                    f"{task} · {condition} · all models",
-                    all_models,
-                    _AGG_COLOR,
-                    f"{all_models} tok",
-                )
-            )
-    max_tokens = max((tokens for _, tokens, _, _ in entries), default=0)
-    rows = []
-    for label, tokens, color, text in entries:
-        rows.append(
-            (label, tokens / max_tokens if max_tokens else 0.0, color, text),
-        )
-    return _svg_hbars(rows)
-
-
-def _comparison_task_harness_token_table(versions: list[_Version]) -> str:
-    tasks = sorted({task for version in versions for task in version.scenarios})
-    conditions = sorted(
-        {
-            str(condition)
-            for version in versions
-            for condition in version.readout["conditions"]  # type: ignore[index]
-        }
-    )
-    header = "".join(f"<th>{html.escape(version.tag)}</th>" for version in versions)
-    header += "<th>all models</th>"
-    rows = []
-    for task in tasks:
-        for condition in conditions:
-            all_models = 0
-            values = []
-            for version in versions:
-                tokens = version.task_harness_tokens.get(task, {}).get(condition, 0)
-                all_models += tokens
-                values.append(f"<td>{tokens}</td>")
-            values.append(f"<td>{all_models}</td>")
-            rows.append(
-                f"<tr><th>{html.escape(task)} · {html.escape(condition)}</th>"
-                f"{''.join(values)}</tr>"
-            )
+def _comparison_section(comparison: dict[str, object]) -> str:
+    overall = comparison.get("overall")
+    if not isinstance(overall, dict):
+        return ""
+    raw_models = comparison.get("by_model")
+    raw_scenarios = comparison.get("by_scenario")
+    by_model = [item for item in raw_models if isinstance(item, dict)] if isinstance(raw_models, list) else []
+    by_scenario = [item for item in raw_scenarios if isinstance(item, dict)] if isinstance(raw_scenarios, list) else []
     return (
-        f'<div class="tbl-wrap"><table><thead><tr><th>task × condition</th>{header}</tr></thead>'
-        f"<tbody>{''.join(rows)}</tbody></table></div>"
-    )
-
-
-def _comparison_section(versions: list[_Version]) -> str:
-    conditions = sorted(
-        {
-            str(condition)
-            for version in versions
-            for condition in version.readout["conditions"]  # type: ignore[union-attr]
-        }
-    )
-    bar_rows = []
-    for condition in conditions:
-        color = _condition_color(condition, conditions)
-        for version in versions:
-            successes, runs = version.condition_rates.get(condition, (0, 0))  # type: ignore[union-attr]
-            rate = successes / runs if runs else 0.0
-            bar_rows.append(
-                (
-                    f"{condition} · {version.tag}",
-                    rate,
-                    color,
-                    f"{successes}/{runs} ({rate * 100:.0f}%)",
-                )
-            )
-    header = "".join(
-        f"<th>{html.escape(version.tag)}</th>" for version in versions
-    )
-    condition_rows = []
-    for condition in conditions:
-        cells = []
-        for version in versions:
-            successes, runs = version.condition_rates.get(condition, (0, 0))  # type: ignore[union-attr]
-            cells.append(
-                f'<td style="{_rate_style(successes, runs)}">{successes}/{runs}</td>'
-            )
-        condition_rows.append(
-            f"<tr><th>{html.escape(condition)}</th>{''.join(cells)}</tr>"
-        )
-    totals_row = "".join(
-        f"<td>{version.totals['runs']} runs · {version.totals['tokens']} tok</td>"
-        for version in versions
-    )
-    task_table = _comparison_task_table(versions)
-    task_bars = _comparison_task_chart(versions)
-    task_token_table = _comparison_task_token_table(versions)
-    task_token_bars = _comparison_task_token_chart(versions)
-    task_harness_token_table = _comparison_task_harness_token_table(versions)
-    task_harness_token_bars = _comparison_task_harness_token_chart(versions)
-    harness_token_table = _comparison_mode_harness_token_table(versions)
-    harness_token_bars = _comparison_mode_harness_token_chart(versions)
-    return (
-        '<section id="comparison"><h2>Cross-version comparison</h2>'
-        '<div class="callout warn">Observed task-success rates, display-only — '
-        'no cross-version statistics or claims.</div>'
-        f"{_legend(conditions)}{_svg_hbars(bar_rows)}"
-        f'<div class="tbl-wrap"><table><thead><tr><th>condition</th>{header}</tr></thead>'
-        f"<tbody>{''.join(condition_rows)}"
-        f"<tr><th>totals</th>{totals_row}</tr></tbody></table></div>"
-        '<h3>Task-success rate by task/model</h3>'
-        f"{_version_legend(versions)}{task_bars}{task_table}"
-        '<h3>Provider tokens by task/model</h3>'
-        f"{_version_legend(versions)}{task_token_bars}{task_token_table}"
-        '<h3>Provider tokens by task × harness/model</h3>'
-        f"{_legend(conditions)}{task_harness_token_bars}{task_harness_token_table}"
-        '<h3>Provider tokens by mode/harness/model</h3>'
-        f"{_legend(conditions)}{harness_token_bars}{harness_token_table}"
-        "</section>"
-    )
-    conditions = sorted(
-        {
-            str(condition)
-            for version in versions
-            for condition in version.readout["conditions"]  # type: ignore[union-attr]
-        }
-    )
-    bar_rows = []
-    for condition in conditions:
-        color = _condition_color(condition, conditions)
-        for version in versions:
-            successes, runs = version.condition_rates.get(condition, (0, 0))  # type: ignore[union-attr]
-            rate = successes / runs if runs else 0.0
-            bar_rows.append(
-                (
-                    f"{condition} · {version.tag}",
-                    rate,
-                    color,
-                    f"{successes}/{runs} ({rate * 100:.0f}%)",
-                )
-            )
-    header = "".join(
-        f"<th>{html.escape(version.tag)}</th>" for version in versions
-    )
-    condition_rows = []
-    for condition in conditions:
-        cells = []
-        for version in versions:
-            successes, runs = version.condition_rates.get(condition, (0, 0))  # type: ignore[union-attr]
-            cells.append(
-                f'<td style="{_rate_style(successes, runs)}">{successes}/{runs}</td>'
-            )
-        condition_rows.append(
-            f"<tr><th>{html.escape(condition)}</th>{''.join(cells)}</tr>"
-        )
-    totals_row = "".join(
-        f"<td>{version.totals['runs']} runs · {version.totals['tokens']} tok</td>"
-        for version in versions
-    )
-    task_table = _comparison_task_table(versions)
-    task_bars = _comparison_task_chart(versions)
-    task_token_table = _comparison_task_token_table(versions)
-    task_token_bars = _comparison_task_token_chart(versions)
-    task_harness_token_table = _comparison_task_harness_token_table(versions)
-    task_harness_token_bars = _comparison_task_harness_token_chart(versions)
-    return (
-        '<section id="comparison"><h2>Cross-version comparison</h2>'
-        '<div class="callout warn">Observed task-success rates, display-only — '
-        "no cross-version statistics or claims.</div>"
-        f"{_legend(conditions)}{_svg_hbars(bar_rows)}"
-        f'<div class="tbl-wrap"><table><thead><tr><th>condition</th>{header}</tr></thead>'
-        f"<tbody>{''.join(condition_rows)}"
-        f"<tr><th>totals</th>{totals_row}</tr></tbody></table></div>"
-        '<h3>Task-success rate by task/model</h3>'
-        f"{_version_legend(versions)}{task_bars}{task_table}"
-        '<h3>Provider tokens by task/model</h3>'
-        f"{_version_legend(versions)}{task_token_bars}{task_token_table}"
-        '<h3>Provider tokens by task × harness/model</h3>'
-        f"{_legend(conditions)}{task_harness_token_bars}{task_harness_token_table}"
-        "</section>"
+        '<section id="comparison"><h2>Harness quality and token comparison</h2>'
+        '<div class="callout warn"><strong>Descriptive result, not a benchmark claim.</strong> '
+        'The raw-api arm is shown as a baseline and excluded from harness selection. '
+        'One executed cell has one weight; missing task_success counts as failure.</div>'
+        f'<div class="decision-grid">{_selection_card(overall)}</div>'
+        '<h3>All models and tests</h3>'
+        f'{_quality_token_plot(overall)}{_comparison_table(overall)}'
+        '<p class="metric-note">Pareto = no eligible harness has both an equal-or-higher observed task-success rate and equal-or-lower mean provider tokens, with one strict improvement.</p>'
+        '<h3>By model</h3>'
+        f'{_scope_matrix(by_model, "model", "model")}'
+        '<h3>By test</h3>'
+        f'{_scope_matrix(by_scenario, "scenario", "test")}'
+        '</section>'
     )
 
 
@@ -1071,83 +953,126 @@ def _cells_table(records: list[dict[str, object]]) -> str:
 
 _STYLE = """
 :root {
-  --brand: #1e3a5f; --accent: #2e86de; --light: #f4f7fb; --muted: #6b7280;
-  --green: #16a34a; --red: #dc2626; --warn: #d97706; --border: #dde3ec;
-  --radius: 10px; --shadow: 0 2px 12px rgba(30,58,95,.08);
+  --brand: #172554; --brand-2: #312e81; --accent: #4f46e5; --accent-2: #06b6d4;
+  --light: #f8fafc; --muted: #64748b; --green: #059669; --red: #dc2626;
+  --warn: #d97706; --border: #dbe4f0; --radius: 14px;
+  --shadow: 0 18px 44px rgba(30,41,59,.10), 0 2px 8px rgba(79,70,229,.06);
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-       background: #eef2f8; color: #1a2535; line-height: 1.6; }
+       background: radial-gradient(circle at 10% 0%, rgba(99,102,241,.18), transparent 28rem),
+                   radial-gradient(circle at 92% 8%, rgba(6,182,212,.14), transparent 25rem),
+                   linear-gradient(180deg, #eef2ff 0%, #f8fafc 40%, #f1f5f9 100%);
+       color: #172033; line-height: 1.6; min-height: 100vh; }
 nav { position: fixed; top: 0; left: 0; right: 0; z-index: 100;
-      background: var(--brand); display: flex; align-items: center; gap: 8px;
-      padding: 0 28px; height: 52px; box-shadow: 0 2px 8px rgba(0,0,0,.25);
-      overflow-x: auto; }
-nav a { color: rgba(255,255,255,.75); text-decoration: none; font-size: .78rem;
-        font-weight: 500; white-space: nowrap; padding: 4px 10px;
-        border-radius: 4px; }
-nav a:hover { background: rgba(255,255,255,.12); color: #fff; }
-nav .sep { color: rgba(255,255,255,.2); user-select: none; }
-main { max-width: 1060px; margin: 0 auto; padding: 72px 24px 64px; }
-section { background: #fff; border-radius: var(--radius); box-shadow: var(--shadow);
-          padding: 40px 44px; margin-bottom: 30px;
-          border-top: 4px solid var(--accent); scroll-margin-top: 64px; }
-.hero { background: linear-gradient(135deg, var(--brand) 0%, #2557a7 100%);
-        color: #fff; border-top: none; text-align: center; padding: 56px 44px; }
-.hero .tag { display: inline-block; background: rgba(255,255,255,.15);
-             border: 1px solid rgba(255,255,255,.25); border-radius: 20px;
-             padding: 4px 16px; font-size: .8rem; letter-spacing: .06em;
-             text-transform: uppercase; margin-bottom: 18px; }
-.hero h1 { font-size: 2rem; font-weight: 700; line-height: 1.25; margin-bottom: 12px; }
-.hero .subtitle { font-size: 1.02rem; opacity: .8; }
+      background: linear-gradient(105deg, #172554, #312e81 55%, #155e75);
+      display: flex; align-items: center; gap: 8px; padding: 0 28px; height: 52px;
+      box-shadow: 0 8px 24px rgba(15,23,42,.28); overflow-x: auto; }
+nav a { color: rgba(255,255,255,.78); text-decoration: none; font-size: .78rem;
+        font-weight: 600; white-space: nowrap; padding: 5px 11px; border-radius: 999px;
+        transition: background .18s ease, color .18s ease; }
+nav a:hover { background: rgba(255,255,255,.16); color: #fff; }
+nav .sep { color: rgba(255,255,255,.25); user-select: none; }
+main { max-width: 1120px; margin: 0 auto; padding: 76px 24px 68px; }
+section { position: relative; overflow: hidden; background: linear-gradient(145deg, #fff, #fcfcff);
+          border: 1px solid rgba(203,213,225,.78); border-radius: var(--radius);
+          box-shadow: var(--shadow); padding: 40px 44px; margin-bottom: 30px;
+          scroll-margin-top: 64px; }
+section::before { content: ''; position: absolute; inset: 0 0 auto; height: 5px;
+                  background: linear-gradient(90deg, #4f46e5, #06b6d4, #10b981, #f59e0b); }
+.hero { background: radial-gradient(circle at 18% 10%, rgba(56,189,248,.30), transparent 28%),
+                    radial-gradient(circle at 86% 18%, rgba(244,114,182,.25), transparent 28%),
+                    linear-gradient(135deg, #172554 0%, #4338ca 52%, #0e7490 100%);
+        color: #fff; border: 1px solid rgba(255,255,255,.18); text-align: center;
+        padding: 58px 44px; box-shadow: 0 24px 60px rgba(30,41,59,.28); }
+.hero::before { height: 0; }
+.hero .tag { display: inline-block; background: rgba(255,255,255,.14);
+             border: 1px solid rgba(255,255,255,.30); border-radius: 999px;
+             padding: 5px 17px; font-size: .8rem; letter-spacing: .07em;
+             text-transform: uppercase; margin-bottom: 18px; backdrop-filter: blur(8px); }
+.hero h1 { font-size: 2.1rem; font-weight: 760; line-height: 1.25; margin-bottom: 12px;
+           text-shadow: 0 3px 16px rgba(15,23,42,.28); }
+.hero .subtitle { font-size: 1.02rem; opacity: .84; }
 .hero .meta { display: flex; justify-content: center; gap: 38px; flex-wrap: wrap;
-              border-top: 1px solid rgba(255,255,255,.2); padding-top: 26px;
-              margin-top: 26px; }
-.hero .meta-item .val { font-size: 1.5rem; font-weight: 700; }
-.hero .meta-item .lbl { font-size: .78rem; opacity: .7; }
-h2 { font-size: 1.4rem; color: var(--brand); font-weight: 700; margin-bottom: 18px; }
-h3 { font-size: 1.05rem; color: var(--brand); font-weight: 600; margin: 26px 0 10px; }
+              border-top: 1px solid rgba(255,255,255,.22); padding-top: 26px; margin-top: 26px; }
+.hero .meta-item .val { font-size: 1.55rem; font-weight: 750; color: #fff; }
+.hero .meta-item .lbl { font-size: .78rem; opacity: .72; }
+h2 { font-size: 1.42rem; color: var(--brand); font-weight: 750; margin-bottom: 18px; }
+h2::after { content: ''; display: block; width: 54px; height: 3px; margin-top: 8px;
+            border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+h3 { font-size: 1.06rem; color: #312e81; font-weight: 680; margin: 28px 0 11px; }
 .meta { color: var(--muted); font-size: .88em; margin: .2rem 0 .8rem; }
-.callout { border-left: 4px solid var(--accent); background: var(--light);
-           border-radius: 0 8px 8px 0; padding: 13px 18px; margin: 14px 0;
-           font-size: .92rem; }
-.callout.warn { border-color: var(--warn); background: #fffbeb; }
+.callout { border: 1px solid #c7d2fe; border-left: 5px solid var(--accent);
+           background: linear-gradient(100deg, #eef2ff, #ecfeff); border-radius: 10px;
+           padding: 14px 18px; margin: 14px 0; font-size: .92rem; }
+.callout.warn { border-color: #fcd34d; border-left-color: #f59e0b;
+                background: linear-gradient(100deg, #fffbeb, #fff7ed); }
 .chip { display: inline-flex; align-items: center; gap: .38rem;
-        background: var(--light); border: 1px solid var(--border);
-        border-radius: 6px; padding: 2px 10px; font-size: .78rem;
-        font-weight: 600; color: var(--brand); margin: 2px; }
-.chip i { width: .68rem; height: .68rem; border-radius: 3px; display: inline-block; }
-.chip-green { background: #f0fdf4; border-color: #86efac; color: #15803d; }
-.chip-red { background: #fef2f2; border-color: #fca5a5; color: #b91c1c; }
-.chip-blue { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
+        background: linear-gradient(135deg, #f8fafc, #eef2ff); border: 1px solid var(--border);
+        border-radius: 999px; padding: 3px 11px; font-size: .78rem;
+        font-weight: 650; color: var(--brand); margin: 2px; }
+.chip i { width: .7rem; height: .7rem; border-radius: 50%; display: inline-block;
+          box-shadow: 0 0 0 3px rgba(255,255,255,.85); }
+.chip-green { background: linear-gradient(135deg, #ecfdf5, #d1fae5); border-color: #6ee7b7; color: #047857; }
+.chip-red { background: linear-gradient(135deg, #fef2f2, #fee2e2); border-color: #fca5a5; color: #b91c1c; }
+.chip-blue { background: linear-gradient(135deg, #eef2ff, #dbeafe); border-color: #a5b4fc; color: #3730a3; }
 .legend { display: flex; gap: .5rem; flex-wrap: wrap; margin: .5rem 0 .8rem; }
-.tbl-wrap { overflow-x: auto; }
+.decision-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 18px 0 26px; }
+.decision-card { border: 1px solid #c7d2fe; border-radius: 14px; padding: 19px;
+                 background: linear-gradient(145deg, #fff, #eef2ff); box-shadow: 0 10px 24px rgba(79,70,229,.08);
+                 transition: transform .18s ease, box-shadow .18s ease; }
+.decision-card:nth-child(2) { border-color: #fed7aa; background: linear-gradient(145deg, #fff, #fff7ed); }
+.decision-card:nth-child(3) { border-color: #bae6fd; background: linear-gradient(145deg, #fff, #ecfeff); }
+.decision-card:hover { transform: translateY(-2px); box-shadow: 0 14px 30px rgba(79,70,229,.13); }
+.decision-card.primary { border-color: #a5b4fc; background: linear-gradient(145deg, #eef2ff, #e0f2fe); }
+.eyebrow { color: #6366f1; font-size: .72rem; font-weight: 750; letter-spacing: .09em; text-transform: uppercase; }
+.decision-card:nth-child(2) .eyebrow { color: #d97706; }
+.decision-card:nth-child(3) .eyebrow { color: #0891b2; }
+.decision-value { color: var(--brand); font-size: 1.38rem; font-weight: 780; margin: 5px 0; }
+.decision-value.small { font-size: 1.07rem; }
+.decision-note, .metric-note, .cell-note { color: var(--muted); font-size: .8rem; }
+.cell-note { display: block; white-space: nowrap; }
+.leader-row td { background: linear-gradient(90deg, #eef2ff, #ecfeff) !important; }
+.baseline-row { opacity: .72; }
+svg.tradeoff { margin: 8px 0 18px; overflow: visible; filter: drop-shadow(0 10px 20px rgba(30,41,59,.08)); }
+svg .plot-frame { stroke: rgba(99,102,241,.20); stroke-width: 1.5; }
+svg .grid { stroke: rgba(100,116,139,.18); stroke-width: 1; }
+svg .grid.vertical { stroke-dasharray: 3 6; }
+svg .axis { font: 11px 'Segoe UI', system-ui, sans-serif; fill: #64748b; }
+svg .axis-title { font-weight: 650; fill: #475569; letter-spacing: .015em; }
+svg .point-stem { stroke-width: 1.5; stroke-dasharray: 3 5; }
+svg .tradeoff-point { stroke: #fff; stroke-width: 3; }
+svg .tradeoff-label { font: 700 12px 'Segoe UI', system-ui, sans-serif; paint-order: stroke; stroke: #fff; stroke-width: 4px; stroke-linejoin: round; }
+@media (max-width: 760px) { .decision-grid { grid-template-columns: 1fr; } section { padding: 28px 20px; } }
+.tbl-wrap { overflow-x: auto; border-radius: 10px; }
 table { width: 100%; border-collapse: collapse; font-size: .87rem; margin: .5rem 0; }
-th { background: var(--brand); color: #fff; padding: 9px 13px; text-align: left;
-     font-weight: 600; }
-tbody th { background: #f8fafc; color: var(--brand); border-bottom: 1px solid var(--border); }
-td { padding: 8px 13px; border-bottom: 1px solid var(--border); vertical-align: top; }
-tr:nth-child(even) td { background: #f8fafc; }
+th { background: linear-gradient(105deg, #1e1b4b, #3730a3 58%, #155e75); color: #fff;
+     padding: 10px 13px; text-align: left; font-weight: 650; }
+tbody th { background: linear-gradient(90deg, #f8fafc, #eef2ff); color: var(--brand);
+           border-bottom: 1px solid var(--border); }
+td { padding: 9px 13px; border-bottom: 1px solid var(--border); vertical-align: top; }
+tr:nth-child(even) td { background: rgba(248,250,252,.86); }
+tbody tr:hover td { background: #f0f9ff; }
 .ok { color: var(--green); font-weight: 700; }
 .warn { color: var(--warn); font-weight: 700; }
 .fail { color: var(--red); font-weight: 700; }
 .na { color: var(--muted); }
 code { font-size: .8em; word-break: break-all; }
 details { margin: 1rem 0 0; }
-summary { cursor: pointer; font-weight: 600; color: var(--brand); }
+summary { cursor: pointer; font-weight: 650; color: #3730a3; }
 details.internal summary { color: var(--muted); font-weight: 500; font-size: .85rem; }
-.mini { background: #e5e7eb; border-radius: 3px; height: 5px; margin-top: 5px;
-        width: 130px; }
-.mini i { background: var(--accent); border-radius: 3px; height: 5px; display: block; }
-svg .lbl { font: 12px 'Segoe UI', system-ui, sans-serif; fill: #374151; }
+.mini { background: #e2e8f0; border-radius: 999px; height: 6px; margin-top: 5px; width: 130px; overflow: hidden; }
+.mini i { background: linear-gradient(90deg, var(--accent), var(--accent-2)); border-radius: 999px; height: 6px; display: block; }
+svg .lbl { font: 12px 'Segoe UI', system-ui, sans-serif; fill: #334155; }
 svg .val { font: 12px 'Segoe UI', system-ui, sans-serif; fill: var(--muted); }
-svg .track { fill: #e8edf5; }
-svg .zero { stroke: #9aa7bd; stroke-dasharray: 4 3; }
+svg .track { fill: #e2e8f0; }
+svg .zero { stroke: #94a3b8; stroke-dasharray: 4 3; }
 svg .ci { stroke: var(--accent); stroke-width: 2; }
 svg .dot { fill: var(--brand); }
-footer { color: var(--muted); font-size: .85em; text-align: center; margin-top: 8px; }
+footer { color: var(--muted); font-size: .85em; text-align: center; margin-top: 10px; }
 @media print { nav { display: none; } body { background: #fff; }
   section { box-shadow: none; border: 1px solid #ccc; page-break-inside: avoid; }
-  main { padding: 0; } }
+  section::before { display: none; } main { padding: 0; } }
 """
 
 
@@ -1185,7 +1110,7 @@ def _version_section(version: _Version) -> str:
     return (
         f'<section id="v{version.index}">'
         f"<h2>Version {version.index}: {version.heading}</h2>"
-        f'<div class="legend">'
+        '<div class="legend">'
         f'<span class="chip chip-blue">blocks {readout["block_count"]}</span>'
         f'<span class="chip chip-blue">cells {readout["data_quality"]["cells"]}</span>'  # type: ignore[index]
         f'<span class="chip chip-blue">missing task_success {readout["data_quality"]["missing_task_success"]}</span>'  # type: ignore[index]
@@ -1194,38 +1119,13 @@ def _version_section(version: _Version) -> str:
         f"{_token_warning_callout(readout)}"
         f"<h3>Runs</h3>{_runs_table(version.records)}"
         f"<h3>Provider tokens by run</h3>{_run_token_chart(version)}"
-        f"<h3>Provider tokens by task</h3>{_task_token_chart(version)}"
-        f"<h3>Provider tokens by task × harness</h3>{_task_harness_token_chart(version)}"
-        f"<h3>Provider tokens by mode/harness</h3>{_harness_token_chart(version)}"
+        f"<h3>Provider tokens by test</h3>{_task_token_chart(version)}"
+        f"<h3>Provider tokens by test × harness</h3>{_task_harness_token_chart(version)}"
+        f"<h3>Provider tokens by harness</h3>{_harness_token_chart(version)}"
         f"<h3>Task-success rate by condition</h3>{_legend(conditions)}{_rate_chart(version)}"
-        f"<h3>Task-success rate by task/model</h3>{_task_rate_chart(version)}"
-        f"<h3>Task success by scenario</h3>{_matrix_table(readout)}"
-        f"<h3>Task-success rate by task × harness</h3>{_legend(conditions)}{_task_harness_chart(version)}"
-        f"{_cells_table(version.records)}"
-        f"{_internal_identities(version)}"
-        "</section>"
-    )
-    readout = version.readout
-    conditions = [str(item) for item in readout["conditions"]]  # type: ignore[index]
-    margins = readout["reference_margins"]
-    return (
-        f'<section id="v{version.index}">'
-        f"<h2>Version {version.index}: {version.heading}</h2>"
-        f'<div class="legend">'
-        f'<span class="chip chip-blue">blocks {readout["block_count"]}</span>'
-        f'<span class="chip chip-blue">cells {readout["data_quality"]["cells"]}</span>'  # type: ignore[index]
-        f'<span class="chip chip-blue">missing task_success {readout["data_quality"]["missing_task_success"]}</span>'  # type: ignore[index]
-        f'<span class="chip">margins (annotation): task_success ±{margins["task_success_worthwhile_pp"]} pp</span>'  # type: ignore[index]
-        "</div>"
-        f"{_token_warning_callout(readout)}"
-        f"<h3>Runs</h3>{_runs_table(version.records)}"
-        f'<h3>Provider tokens by run</h3>{_run_token_chart(version)}'
-        f'<h3>Provider tokens by task</h3>{_task_token_chart(version)}'
-        f'<h3>Provider tokens by task × harness</h3>{_task_harness_token_chart(version)}'
-        f'<h3>Task-success rate by condition</h3>{_legend(conditions)}{_rate_chart(version)}'
-        f'<h3>Task-success rate by task/model</h3>{_task_rate_chart(version)}'
-        f'<h3>Task success by scenario</h3>{_matrix_table(readout)}'
-        f'<h3>Task-success rate by task × harness</h3>{_legend(conditions)}{_task_harness_chart(version)}'
+        f"<h3>Task-success rate by test</h3>{_task_rate_chart(version)}"
+        f"<h3>Task success by test</h3>{_matrix_table(readout)}"
+        f"<h3>Task-success rate by test × harness</h3>{_legend(conditions)}{_task_harness_chart(version)}"
         f"{_cells_table(version.records)}"
         f"{_internal_identities(version)}"
         "</section>"
@@ -1245,20 +1145,31 @@ def build_dashboard(
         )
     )
     versions: list[_Version] = []
-    sections = []
     for index, (manifest, group_paths, records) in enumerate(groups, start=1):
         readout = build_readout(group_paths)
-        version = _Version(index, manifest, labels.get(manifest), readout, records)
-        versions.append(version)
-        sections.append(_version_section(version))
-    links = ['<a href="#overview">Overview</a>']
+        versions.append(
+            _Version(index, manifest, labels.get(manifest), readout, records)
+        )
+    comparison = build_comparison(
+        [
+            ComparisonGroup(
+                manifest_identity=version.manifest,
+                label=version.display,
+                records=tuple(version.records),
+            )
+            for version in versions
+        ]
+    )
+    sections = [_comparison_section(comparison)]
+    sections.extend(_version_section(version) for version in versions)
+    links = [
+        '<a href="#overview">Overview</a>',
+        '<a href="#comparison">Comparison</a>',
+    ]
     links.extend(
         f'<a href="#v{version.index}">{html.escape(version.display)}</a>'
         for version in versions
     )
-    if len(versions) > 1:
-        links.append('<a href="#comparison">Comparison</a>')
-        sections.append(_comparison_section(versions))
     navigation = '<span class="sep">›</span>'.join(links)
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -1268,7 +1179,7 @@ def build_dashboard(
         f"{_hero(title, versions)}"
         f'<div class="callout warn">{html.escape(_BANNER)}</div>'
         f"{''.join(sections)}"
-        "<footer>schema: measurement-readout-v1 · authority: none · claims: none</footer>"
+        '<footer>schema: harness-comparison/v1 + measurement-readout-v1 · authority: none · comparison: descriptive only</footer>'
         "</main></body></html>\n"
     )
 
