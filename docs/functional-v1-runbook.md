@@ -407,8 +407,8 @@ Reporting is read-only: it consumes sealed `run-record.json` files and needs no 
 provider credential, or network access. The generated JSON and Markdown are paired
 diagnostic readouts. The self-contained HTML selector switches between the campaign
 comparison, a task-overlap view across every model, and one complete model view. Task
-overlap shows precomputed strict success and provider tokens for the same harnesses; its
-quality-first task leader excludes the raw-api baseline. Small dependency-free browser
+overlap renders strict success as a binary Yes/No matrix and provider tokens as model lines
+across the same harnesses; its quality-first task leader excludes the raw-api baseline. Small
 functions only switch views and draw the embedded values: no external request or
 client-side statistical calculation occurs. All outputs retain the `authority: none` /
 no-claims boundary of the source records.

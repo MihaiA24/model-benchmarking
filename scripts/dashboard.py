@@ -1033,9 +1033,10 @@ def _fusion_section(
     return (
         '<section id="fusion" data-dashboard-view><h2>Task overlap across models</h2>'
         '<div class="callout"><strong>Complete precomputed task comparison.</strong> '
-        'Each model line overlays the same harnesses for the selected task. Task leaders '
-        'maximize strict success across eligible harness cells; mean provider tokens break '
-        'exact quality ties. raw-api remains visible as an excluded baseline.</div>'
+        'Task success is a Yes/No matrix: Yes means every observed cell for that model, task, '
+        'and harness succeeded. The provider-token view overlays model lines. Task leaders maximize '
+        'strict success across eligible harness cells; tokens break exact ties. raw-api remains visible '
+        'as an excluded baseline.</div>'
         '<div class="fusion-controls">'
         '<label for="fusion-task">Task<select id="fusion-task">'
         f'{task_options}</select></label>'
@@ -1245,6 +1246,9 @@ svg .fusion-axis { font: 11px 'Segoe UI', system-ui, sans-serif; fill: #6c7b8a; 
 svg .fusion-axis-title { font-weight: 650; fill: #405a74; }
 svg .fusion-line { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
 svg .fusion-dot { stroke: #fff; stroke-width: 2.5; }
+svg .fusion-binary-cell { stroke: rgba(64,90,116,.16); stroke-width: 1; }
+svg .fusion-binary-text { font: 700 12px 'Segoe UI', system-ui, sans-serif; }
+svg .fusion-model-label { font: 650 11px 'Segoe UI', system-ui, sans-serif; fill: #405a74; }
 .fusion-legend { margin: 8px 0 20px; }
 @media (max-width: 760px) { .fusion-controls { display: grid; align-items: stretch; }
   .fusion-controls select { min-width: 0; width: 100%; } .fusion-metric { display: grid; grid-template-columns: 1fr 1fr; }
@@ -1384,13 +1388,103 @@ _FUSION_INTERACTION = """<script>
     return Math.ceil((value / magnitude) * 2) / 2 * magnitude;
   };
 
-  const renderFusion = () => {
-    const task = data.tasks[Number(taskSelect.value)] || data.tasks[0];
-    const quality = metric === 'quality';
+  const renderBinaryMatrix = (task, width) => {
+    const left = 12;
+    const right = 12;
+    const header = 52;
+    const rowHeight = 70;
+    const plotWidth = width - left - right;
+    const bandWidth = plotWidth / data.conditions.length;
+    const height = header + task.models.length * rowHeight + 18;
+    const svg = svgNode('svg', {
+      viewBox: `0 0 ${width} ${height}`,
+      role: 'img',
+      'aria-label': `${task.task}: strict task success by model and harness, Yes or No`,
+    });
+    svg.append(svgNode('rect', {
+      x: left,
+      y: header - 10,
+      width: plotWidth,
+      height: task.models.length * rowHeight + 8,
+      rx: 14,
+      class: 'fusion-plot',
+    }));
+
+    data.conditions.forEach((condition, index) => {
+      const x = left + bandWidth * index;
+      if (condition.baseline) {
+        svg.append(svgNode('rect', {
+          x,
+          y: header - 10,
+          width: bandWidth,
+          height: task.models.length * rowHeight + 8,
+          class: 'fusion-baseline',
+        }));
+      }
+      svg.append(svgNode('text', {
+        x: x + bandWidth / 2,
+        y: 20,
+        'text-anchor': 'middle',
+        class: 'fusion-axis fusion-axis-title',
+      }, condition.name));
+      if (condition.baseline) {
+        svg.append(svgNode('text', {
+          x: x + bandWidth / 2,
+          y: 35,
+          'text-anchor': 'middle',
+          class: 'fusion-axis',
+        }, 'baseline'));
+      }
+    });
+
+    task.models.forEach((model, rowIndex) => {
+      const rowTop = header + rowIndex * rowHeight;
+      svg.append(svgNode('circle', {
+        cx: left + 9,
+        cy: rowTop + 13,
+        r: 5,
+        fill: model.color,
+      }));
+      svg.append(svgNode('text', {
+        x: left + 20,
+        y: rowTop + 17,
+        class: 'fusion-model-label',
+      }, model.label));
+      model.series.forEach((point, columnIndex) => {
+        const hasResult = Number(point.cells) > 0;
+        const succeeded = hasResult && Number(point.successes) === Number(point.cells);
+        const label = hasResult ? (succeeded ? 'Yes' : 'No') : '—';
+        const x = left + bandWidth * columnIndex + 5;
+        const y = rowTop + 26;
+        const cell = svgNode('rect', {
+          x,
+          y,
+          width: bandWidth - 10,
+          height: 34,
+          rx: 8,
+          fill: succeeded ? model.color : '#e8edf1',
+          opacity: succeeded ? 0.9 : 1,
+          class: 'fusion-binary-cell',
+        });
+        cell.append(svgNode('title', {},
+          `${model.label} — ${point.condition}: ${label} (${point.successes}/${point.cells})`));
+        svg.append(cell);
+        svg.append(svgNode('text', {
+          x: x + (bandWidth - 10) / 2,
+          y: y + 22,
+          'text-anchor': 'middle',
+          fill: succeeded ? '#fff' : '#64748b',
+          class: 'fusion-binary-text',
+        }, label));
+      });
+    });
+    return svg;
+  };
+
+  const renderTokenChart = (task, width) => {
     const allValues = task.models.flatMap((model) => model.series.map((point) =>
-      Number(quality ? point.rate_percent : point.tokens_per_cell)));
-    const maximum = quality ? 100 : niceMaximum(Math.max(...allValues, 0));
-    const width = Math.min(760, Math.max(360, document.documentElement.clientWidth - 72));
+      Number(point.tokens_per_cell)));
+    const maximum = niceMaximum(Math.max(...allValues, 0));
     const height = 370;
     const left = 72;
     const right = 22;
@@ -1401,11 +1495,10 @@ _FUSION_INTERACTION = """<script>
     const bandWidth = plotWidth / data.conditions.length;
     const xFor = (index) => left + bandWidth * (index + 0.5);
     const yFor = (value) => top + plotHeight * (1 - value / maximum);
-
     const svg = svgNode('svg', {
       viewBox: `0 0 ${width} ${height}`,
       role: 'img',
-      'aria-label': `${task.task}: model overlap by harness for ${quality ? 'task success' : 'provider tokens'}`,
+      'aria-label': `${task.task}: model overlap by harness for provider tokens`,
     });
     svg.append(svgNode('rect', {
       x: left, y: top, width: plotWidth, height: plotHeight, rx: 14, class: 'fusion-plot',
@@ -1431,7 +1524,7 @@ _FUSION_INTERACTION = """<script>
       }));
       svg.append(svgNode('text', {
         x: left - 10, y: y + 4, 'text-anchor': 'end', class: 'fusion-axis',
-      }, quality ? `${value.toFixed(0)}%` : formatTokens(value)));
+      }, formatTokens(value)));
     }
 
     data.conditions.forEach((condition, index) => {
@@ -1450,7 +1543,7 @@ _FUSION_INTERACTION = """<script>
       const points = model.series.map((point, index) => ({
         point,
         x: xFor(index),
-        y: yFor(Number(quality ? point.rate_percent : point.tokens_per_cell)),
+        y: yFor(Number(point.tokens_per_cell)),
       })).filter((entry) => entry.point.cells > 0);
       if (points.length === 0) return;
       const path = points.map((entry, index) =>
@@ -1462,9 +1555,7 @@ _FUSION_INTERACTION = """<script>
         const dot = svgNode('circle', {
           cx: entry.x, cy: entry.y, r: 6, fill: model.color, class: 'fusion-dot',
         });
-        const valueText = quality
-          ? `${entry.point.successes}/${entry.point.cells} (${entry.point.rate_percent}%)`
-          : `${formatTokens(Number(entry.point.tokens_per_cell))} tokens/test`;
+        const valueText = `${formatTokens(Number(entry.point.tokens_per_cell))} tokens/test`;
         dot.append(svgNode('title', {}, `${model.label} — ${entry.point.condition}: ${valueText}`));
         svg.append(dot);
       });
@@ -1476,7 +1567,16 @@ _FUSION_INTERACTION = """<script>
       transform: `rotate(-90 18 ${top + plotHeight / 2})`,
       'text-anchor': 'middle',
       class: 'fusion-axis fusion-axis-title',
-    }, quality ? 'strict task success' : 'mean provider tokens/test'));
+    }, 'mean provider tokens/test'));
+    return svg;
+  };
+
+  const renderFusion = () => {
+    const task = data.tasks[Number(taskSelect.value)] || data.tasks[0];
+    const width = Math.min(760, Math.max(360, document.documentElement.clientWidth - 72));
+    const svg = metric === 'quality'
+      ? renderBinaryMatrix(task, width)
+      : renderTokenChart(task, width);
     chart.replaceChildren(svg);
 
     const names = task.leader_labels.join(', ');
