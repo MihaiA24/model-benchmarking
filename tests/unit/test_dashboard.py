@@ -128,11 +128,25 @@ def test_versions_render_as_one_section_per_manifest(tmp_path: Path) -> None:
 
     assert "Version 1:" in page and "Version 2:" in page
     assert page.count('id="comparison"') == 1
-    assert page.count("data-dashboard-view>") == 3
+    assert page.count("data-dashboard-view>") == 4
     assert '<select id="view-selector">' in page
     assert '<option value="comparison">Harness comparison</option>' in page
+    assert '<option value="fusion">Task overlap</option>' in page
     assert '<option value="v1">' in page and '<option value="v2">' in page
     assert ("a" * 64) in page and ("c" * 64) in page
+
+    embedded = page.partition(
+        '<script type="application/json" id="fusion-data">'
+    )[2].partition("</script>")[0]
+    fusion = json.loads(embedded)
+    assert fusion["schema"] == "dashboard-task-fusion/v1"
+    assert [item["task"] for item in fusion["tasks"]] == sorted(_SCENARIOS)
+    python_task = next(
+        item for item in fusion["tasks"] if item["task"] == _SCENARIOS[0]
+    )
+    assert python_task["leader_ids"] == ["v1", "v2"]
+    assert python_task["leader_quality"] == "2/6 (33.3%)"
+    assert fusion["conditions"][-1] == {"baseline": True, "name": "raw-api"}
 
 
 def test_charts_render_as_inline_svg_per_version(tmp_path: Path) -> None:

@@ -862,6 +862,199 @@ def _comparison_section(comparison: dict[str, object]) -> str:
     )
 
 
+def _fusion_compare(left: dict[str, object], right: dict[str, object]) -> int:
+    left_cells = _safe_int(left.get("eligible_cells"))
+    right_cells = _safe_int(right.get("eligible_cells"))
+    left_quality = _safe_int(left.get("eligible_successes")) * right_cells
+    right_quality = _safe_int(right.get("eligible_successes")) * left_cells
+    if left_quality != right_quality:
+        return 1 if left_quality > right_quality else -1
+    left_tokens = _safe_int(left.get("eligible_tokens")) * right_cells
+    right_tokens = _safe_int(right.get("eligible_tokens")) * left_cells
+    if left_tokens == right_tokens:
+        return 0
+    return 1 if left_tokens < right_tokens else -1
+
+
+def _fusion_payload(
+    versions: list[_Version],
+    baseline_conditions: set[str],
+    condition_order: list[str],
+) -> dict[str, object]:
+    tasks: list[str] = []
+    conditions = list(condition_order)
+    for version in versions:
+        for task in version.scenarios:
+            if task not in tasks:
+                tasks.append(task)
+        for condition in version.conditions:
+            if condition not in conditions:
+                conditions.append(condition)
+
+    task_entries: list[dict[str, object]] = []
+    for task in tasks:
+        model_entries: list[dict[str, object]] = []
+        for version in versions:
+            series: list[dict[str, object]] = []
+            eligible_successes = eligible_cells = eligible_tokens = 0
+            for condition in conditions:
+                successes, cells = version.task_harness_rates.get(task, {}).get(
+                    condition, (0, 0)
+                )
+                tokens = version.task_harness_tokens.get(task, {}).get(condition, 0)
+                baseline = condition in baseline_conditions
+                series.append(
+                    {
+                        "condition": condition,
+                        "baseline": baseline,
+                        "successes": successes,
+                        "cells": cells,
+                        "rate_percent": f"{successes / cells * 100:.1f}" if cells else "0.0",
+                        "tokens_per_cell": f"{tokens / cells:.1f}" if cells else "0.0",
+                    }
+                )
+                if not baseline:
+                    eligible_successes += successes
+                    eligible_cells += cells
+                    eligible_tokens += tokens
+            model_entries.append(
+                {
+                    "id": f"v{version.index}",
+                    "label": version.display,
+                    "color": _version_color(version),
+                    "eligible_successes": eligible_successes,
+                    "eligible_cells": eligible_cells,
+                    "eligible_tokens": eligible_tokens,
+                    "rate_percent": (
+                        f"{eligible_successes / eligible_cells * 100:.1f}"
+                        if eligible_cells
+                        else "0.0"
+                    ),
+                    "tokens_per_cell": (
+                        f"{eligible_tokens / eligible_cells:.1f}"
+                        if eligible_cells
+                        else "0.0"
+                    ),
+                    "series": series,
+                }
+            )
+
+        leaders: list[dict[str, object]] = []
+        for model in model_entries:
+            if _safe_int(model.get("eligible_cells")) == 0:
+                continue
+            if not leaders:
+                leaders = [model]
+                continue
+            comparison = _fusion_compare(model, leaders[0])
+            if comparison > 0:
+                leaders = [model]
+            elif comparison == 0:
+                leaders.append(model)
+        leader = leaders[0] if leaders else None
+        task_entries.append(
+            {
+                "task": task,
+                "leader_ids": [str(item["id"]) for item in leaders],
+                "leader_labels": [str(item["label"]) for item in leaders],
+                "leader_quality": (
+                    f'{leader["eligible_successes"]}/{leader["eligible_cells"]} '
+                    f'({leader["rate_percent"]}%)'
+                    if leader is not None
+                    else "—"
+                ),
+                "leader_tokens_per_cell": (
+                    f'{float(str(leader["tokens_per_cell"])):,.0f}'
+                    if leader is not None
+                    else "—"
+                ),
+                "models": model_entries,
+            }
+        )
+
+    return {
+        "schema": "dashboard-task-fusion/v1",
+        "conditions": [
+            {"name": condition, "baseline": condition in baseline_conditions}
+            for condition in conditions
+        ],
+        "models": [
+            {
+                "id": f"v{version.index}",
+                "label": version.display,
+                "color": _version_color(version),
+            }
+            for version in versions
+        ],
+        "tasks": task_entries,
+    }
+
+
+def _embedded_json(value: object) -> str:
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+def _fusion_section(
+    versions: list[_Version], comparison: dict[str, object]
+) -> str:
+    method = comparison.get("method")
+    raw_baselines = method.get("baseline_conditions") if isinstance(method, dict) else []
+    baselines = (
+        {str(item) for item in raw_baselines}
+        if isinstance(raw_baselines, list)
+        else set()
+    )
+    overall = comparison.get("overall")
+    raw_metrics = overall.get("harnesses") if isinstance(overall, dict) else []
+    condition_order = [
+        str(item.get("condition"))
+        for item in raw_metrics
+        if isinstance(item, dict)
+    ] if isinstance(raw_metrics, list) else []
+    payload = _fusion_payload(versions, baselines, condition_order)
+    tasks = [item for item in payload["tasks"] if isinstance(item, dict)]  # type: ignore[index]
+    task_options = "".join(
+        f'<option value="{index}">{html.escape(str(task["task"]))}</option>'
+        for index, task in enumerate(tasks)
+    )
+    legend = "".join(
+        f'<span class="chip"><i style="background:{_version_color(version)}"></i>'
+        f'{html.escape(version.display)}</span>'
+        for version in versions
+    )
+    rows = "".join(
+        f'<tr><th>{html.escape(str(task["task"]))}</th>'
+        f'<td><strong>{html.escape(", ".join(str(item) for item in task["leader_labels"]))}</strong></td>'
+        f'<td>{html.escape(str(task["leader_quality"]))}</td>'
+        f'<td>{html.escape(str(task["leader_tokens_per_cell"]))}</td></tr>'
+        for task in tasks
+    )
+    return (
+        '<section id="fusion" data-dashboard-view><h2>Task overlap across models</h2>'
+        '<div class="callout"><strong>Complete precomputed task comparison.</strong> '
+        'Each model line overlays the same harnesses for the selected task. Task leaders '
+        'maximize strict success across eligible harness cells; mean provider tokens break '
+        'exact quality ties. raw-api remains visible as an excluded baseline.</div>'
+        '<div class="fusion-controls">'
+        '<label for="fusion-task">Task<select id="fusion-task">'
+        f'{task_options}</select></label>'
+        '<div class="fusion-metric" role="group" aria-label="Overlap metric">'
+        '<button type="button" data-fusion-metric="quality" aria-pressed="true">Task success</button>'
+        '<button type="button" data-fusion-metric="tokens" aria-pressed="false">Provider tokens</button>'
+        '</div></div>'
+        '<div id="fusion-leader" class="fusion-leader" aria-live="polite"></div>'
+        '<div id="fusion-chart" class="fusion-chart"><p>Task overlap is available when browser scripting is enabled.</p></div>'
+        f'<div class="legend fusion-legend">{legend}</div>'
+        '<h3>Quality-first leader by task</h3>'
+        '<div class="tbl-wrap"><table><thead><tr><th>task</th><th>model leader</th>'
+        '<th>strict task success</th><th>mean tokens/test</th></tr></thead>'
+        f'<tbody>{rows}</tbody></table></div>'
+        f'<script type="application/json" id="fusion-data">{_embedded_json(payload)}</script>'
+        '</section>'
+    )
+
+
 def _rate_chart(version: _Version) -> str:
     rows = []
     for condition in version.conditions:
@@ -1032,6 +1225,30 @@ svg .axis-title { font-weight: 650; fill: #475569; letter-spacing: .015em; }
 svg .point-stem { stroke-width: 1.5; stroke-dasharray: 3 5; }
 svg .tradeoff-point { stroke: #fff; stroke-width: 3; }
 svg .tradeoff-label { font: 700 12px 'Segoe UI', system-ui, sans-serif; paint-order: stroke; stroke: #fff; stroke-width: 4px; stroke-linejoin: round; }
+.fusion-controls { display: flex; align-items: end; gap: 14px; flex-wrap: wrap; margin: 18px 0; }
+.fusion-controls label { display: grid; gap: 5px; color: var(--muted); font-size: .76rem; font-weight: 700; }
+.fusion-controls select { min-width: 270px; border: 1px solid #b8c6d4; border-radius: 8px;
+                          background: #fff; color: var(--brand); padding: 9px 11px;
+                          font: 650 .88rem 'Segoe UI', system-ui, sans-serif; }
+.fusion-metric { display: inline-flex; padding: 3px; background: #edf2f6; border-radius: 9px; }
+.fusion-metric button { border: 0; border-radius: 7px; background: transparent; color: var(--muted);
+                        padding: 8px 12px; font: 650 .8rem 'Segoe UI', system-ui, sans-serif; cursor: pointer; }
+.fusion-metric button[aria-pressed="true"] { background: #fff; color: var(--brand); box-shadow: 0 2px 8px rgba(53,75,99,.14); }
+.fusion-leader { min-height: 48px; border-left: 4px solid var(--accent); border-radius: 0 9px 9px 0;
+                 background: #f1f5f8; color: var(--brand); padding: 12px 16px; font-size: .9rem; font-weight: 650; }
+.fusion-chart { min-height: 330px; margin: 16px 0 8px; overflow-x: auto; color: var(--muted); }
+.fusion-chart svg { display: block; width: 100%; height: auto; }
+svg .fusion-plot { fill: #f6f8fa; stroke: #d8e0e8; stroke-width: 1.5; }
+svg .fusion-baseline { fill: #f1edf4; }
+svg .fusion-grid { stroke: #dfe5eb; stroke-width: 1; }
+svg .fusion-axis { font: 11px 'Segoe UI', system-ui, sans-serif; fill: #6c7b8a; }
+svg .fusion-axis-title { font-weight: 650; fill: #405a74; }
+svg .fusion-line { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+svg .fusion-dot { stroke: #fff; stroke-width: 2.5; }
+.fusion-legend { margin: 8px 0 20px; }
+@media (max-width: 760px) { .fusion-controls { display: grid; align-items: stretch; }
+  .fusion-controls select { min-width: 0; width: 100%; } .fusion-metric { display: grid; grid-template-columns: 1fr 1fr; }
+  .fusion-chart { min-height: 285px; } }
 .view-switcher { position: sticky; top: 64px; z-index: 20; display: flex; align-items: center; gap: 18px;
                  background: #f8fafc; border: 1px solid var(--border); border-radius: 12px;
                  box-shadow: 0 10px 28px rgba(53,75,99,.12); padding: 12px 16px; margin: 0 0 22px; }
@@ -1134,6 +1351,153 @@ _INTERACTION = """<script>
 </script>"""
 
 
+_FUSION_INTERACTION = """<script>
+(() => {
+  const dataNode = document.querySelector('#fusion-data');
+  const taskSelect = document.querySelector('#fusion-task');
+  const chart = document.querySelector('#fusion-chart');
+  const leader = document.querySelector('#fusion-leader');
+  const metricButtons = [...document.querySelectorAll('[data-fusion-metric]')];
+  if (!dataNode || !taskSelect || !chart || !leader || metricButtons.length === 0) return;
+
+  const data = JSON.parse(dataNode.textContent);
+  if (!Array.isArray(data.tasks) || data.tasks.length === 0) return;
+  const svgNamespace = 'http://www.w3.org/2000/svg';
+  let metric = 'quality';
+
+  const svgNode = (name, attributes = {}, text = '') => {
+    const node = document.createElementNS(svgNamespace, name);
+    Object.entries(attributes).forEach(([key, value]) => node.setAttribute(key, String(value)));
+    if (text) node.textContent = text;
+    return node;
+  };
+
+  const formatTokens = (value) => {
+    if (value >= 1000000) return `${(value / 1000000).toFixed(1)}m`;
+    if (value >= 1000) return `${(value / 1000).toFixed(0)}k`;
+    return value.toFixed(0);
+  };
+
+  const niceMaximum = (value) => {
+    if (value <= 0) return 1;
+    const magnitude = 10 ** Math.floor(Math.log10(value));
+    return Math.ceil((value / magnitude) * 2) / 2 * magnitude;
+  };
+
+  const renderFusion = () => {
+    const task = data.tasks[Number(taskSelect.value)] || data.tasks[0];
+    const quality = metric === 'quality';
+    const allValues = task.models.flatMap((model) => model.series.map((point) =>
+      Number(quality ? point.rate_percent : point.tokens_per_cell)));
+    const maximum = quality ? 100 : niceMaximum(Math.max(...allValues, 0));
+    const width = Math.min(760, Math.max(360, document.documentElement.clientWidth - 72));
+    const height = 370;
+    const left = 72;
+    const right = 22;
+    const top = 25;
+    const bottom = 66;
+    const plotWidth = width - left - right;
+    const plotHeight = height - top - bottom;
+    const bandWidth = plotWidth / data.conditions.length;
+    const xFor = (index) => left + bandWidth * (index + 0.5);
+    const yFor = (value) => top + plotHeight * (1 - value / maximum);
+
+    const svg = svgNode('svg', {
+      viewBox: `0 0 ${width} ${height}`,
+      role: 'img',
+      'aria-label': `${task.task}: model overlap by harness for ${quality ? 'task success' : 'provider tokens'}`,
+    });
+    svg.append(svgNode('rect', {
+      x: left, y: top, width: plotWidth, height: plotHeight, rx: 14, class: 'fusion-plot',
+    }));
+
+    data.conditions.forEach((condition, index) => {
+      if (condition.baseline) {
+        svg.append(svgNode('rect', {
+          x: left + bandWidth * index,
+          y: top,
+          width: bandWidth,
+          height: plotHeight,
+          class: 'fusion-baseline',
+        }));
+      }
+    });
+
+    for (let index = 0; index <= 4; index += 1) {
+      const value = maximum * index / 4;
+      const y = yFor(value);
+      svg.append(svgNode('line', {
+        x1: left, x2: width - right, y1: y, y2: y, class: 'fusion-grid',
+      }));
+      svg.append(svgNode('text', {
+        x: left - 10, y: y + 4, 'text-anchor': 'end', class: 'fusion-axis',
+      }, quality ? `${value.toFixed(0)}%` : formatTokens(value)));
+    }
+
+    data.conditions.forEach((condition, index) => {
+      const x = xFor(index);
+      svg.append(svgNode('text', {
+        x, y: height - 39, 'text-anchor': 'middle', class: 'fusion-axis fusion-axis-title',
+      }, condition.name));
+      if (condition.baseline) {
+        svg.append(svgNode('text', {
+          x, y: height - 24, 'text-anchor': 'middle', class: 'fusion-axis',
+        }, 'baseline'));
+      }
+    });
+
+    task.models.forEach((model) => {
+      const points = model.series.map((point, index) => ({
+        point,
+        x: xFor(index),
+        y: yFor(Number(quality ? point.rate_percent : point.tokens_per_cell)),
+      })).filter((entry) => entry.point.cells > 0);
+      if (points.length === 0) return;
+      const path = points.map((entry, index) =>
+        `${index === 0 ? 'M' : 'L'} ${entry.x.toFixed(1)} ${entry.y.toFixed(1)}`).join(' ');
+      svg.append(svgNode('path', {
+        d: path, stroke: model.color, class: 'fusion-line', opacity: 0.9,
+      }));
+      points.forEach((entry) => {
+        const dot = svgNode('circle', {
+          cx: entry.x, cy: entry.y, r: 6, fill: model.color, class: 'fusion-dot',
+        });
+        const valueText = quality
+          ? `${entry.point.successes}/${entry.point.cells} (${entry.point.rate_percent}%)`
+          : `${formatTokens(Number(entry.point.tokens_per_cell))} tokens/test`;
+        dot.append(svgNode('title', {}, `${model.label} — ${entry.point.condition}: ${valueText}`));
+        svg.append(dot);
+      });
+    });
+
+    svg.append(svgNode('text', {
+      x: 18,
+      y: top + plotHeight / 2,
+      transform: `rotate(-90 18 ${top + plotHeight / 2})`,
+      'text-anchor': 'middle',
+      class: 'fusion-axis fusion-axis-title',
+    }, quality ? 'strict task success' : 'mean provider tokens/test'));
+    chart.replaceChildren(svg);
+
+    const names = task.leader_labels.join(', ');
+    leader.textContent = names
+      ? `Quality-first leader: ${names} · ${task.leader_quality} strict success · ${task.leader_tokens_per_cell} mean tokens/test`
+      : 'No eligible model cells for this task.';
+  };
+
+  taskSelect.addEventListener('change', renderFusion);
+  metricButtons.forEach((button) => {
+    button.addEventListener('click', () => {
+      metric = button.dataset.fusionMetric;
+      metricButtons.forEach((item) => item.setAttribute('aria-pressed', String(item === button)));
+      renderFusion();
+    });
+  });
+  renderFusion();
+})();
+</script>"""
+
+
 def _hero(title: str, versions: list[_Version]) -> str:
     runs = sum(int(version.totals["runs"]) for version in versions)  # type: ignore[arg-type]
     cells = sum(int(version.totals["cells"]) for version in versions)  # type: ignore[arg-type]
@@ -1191,7 +1555,10 @@ def _version_section(version: _Version) -> str:
 
 
 def _view_switcher(versions: list[_Version]) -> str:
-    options = ['<option value="comparison">Harness comparison</option>']
+    options = [
+        '<option value="comparison">Harness comparison</option>',
+        '<option value="fusion">Task overlap</option>',
+    ]
     options.extend(
         f'<option value="v{version.index}">{html.escape(version.display)}</option>'
         for version in versions
@@ -1199,7 +1566,7 @@ def _view_switcher(versions: list[_Version]) -> str:
     return (
         '<div class="view-switcher">'
         '<div class="view-switcher-copy"><span class="eyebrow">Focused view</span>'
-        '<strong>Choose comparison or one model</strong></div>'
+        '<strong>Choose comparison, task overlap, or one model</strong></div>'
         '<label for="view-selector">Dashboard view'
         f'<select id="view-selector">{"".join(options)}</select></label>'
         '<span id="view-status" class="view-status" aria-live="polite">'
@@ -1236,11 +1603,12 @@ def build_dashboard(
             for version in versions
         ]
     )
-    sections = [_comparison_section(comparison)]
+    sections = [_comparison_section(comparison), _fusion_section(versions, comparison)]
     sections.extend(_version_section(version) for version in versions)
     links = [
         '<a href="#overview">Overview</a>',
         '<a href="#comparison">Comparison</a>',
+        '<a href="#fusion">Task overlap</a>',
     ]
     links.extend(
         f'<a href="#v{version.index}">{html.escape(version.display)}</a>'
@@ -1259,6 +1627,7 @@ def build_dashboard(
         '<footer>schema: harness-comparison/v1 + measurement-readout-v1 · authority: none · comparison: descriptive only</footer>'
         "</main>"
         f"{_INTERACTION}"
+        f"{_FUSION_INTERACTION}"
         "</body></html>\n"
     )
 
