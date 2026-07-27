@@ -5,8 +5,8 @@ Records are grouped by ``manifest_identity`` — the benchmark's version key —
 and every group is validated and analyzed by ``scripts/readout.py``'s
 ``build_readout`` (same fail-closed rules, same statistics); the dashboard
 adds presentation only: a hero summary, a quality-first harness comparison by model
-and test, tables, and inline-SVG charts. stdlib-only, zero JavaScript,
-deterministic output bytes, every record field escaped.
+and test, tables, inline-SVG charts, and an inline switcher between complete precomputed
+views. stdlib-only, no external scripts or requests, deterministic output bytes, every record field escaped.
 
 Human-friendly version names come from an optional ``--names`` JSON file
 mapping a manifest-identity prefix (>= 8 hex chars, with or without the
@@ -846,7 +846,7 @@ def _comparison_section(comparison: dict[str, object]) -> str:
     by_model = [item for item in raw_models if isinstance(item, dict)] if isinstance(raw_models, list) else []
     by_scenario = [item for item in raw_scenarios if isinstance(item, dict)] if isinstance(raw_scenarios, list) else []
     return (
-        '<section id="comparison"><h2>Harness quality and token comparison</h2>'
+        '<section id="comparison" data-dashboard-view><h2>Harness quality and token comparison</h2>'
         '<div class="callout warn"><strong>Descriptive result, not a benchmark claim.</strong> '
         'The raw-api arm is shown as a baseline and excluded from harness selection. '
         'One executed cell has one weight; missing task_success counts as failure.</div>'
@@ -1032,7 +1032,25 @@ svg .axis-title { font-weight: 650; fill: #475569; letter-spacing: .015em; }
 svg .point-stem { stroke-width: 1.5; stroke-dasharray: 3 5; }
 svg .tradeoff-point { stroke: #fff; stroke-width: 3; }
 svg .tradeoff-label { font: 700 12px 'Segoe UI', system-ui, sans-serif; paint-order: stroke; stroke: #fff; stroke-width: 4px; stroke-linejoin: round; }
-@media (max-width: 760px) { .decision-grid { grid-template-columns: 1fr; } section { padding: 28px 20px; } }
+.view-switcher { position: sticky; top: 64px; z-index: 20; display: flex; align-items: center; gap: 18px;
+                 background: #f8fafc; border: 1px solid var(--border); border-radius: 12px;
+                 box-shadow: 0 10px 28px rgba(53,75,99,.12); padding: 12px 16px; margin: 0 0 22px; }
+.view-switcher-copy { display: grid; min-width: max-content; line-height: 1.3; }
+.view-switcher-copy strong { color: var(--brand); font-size: .9rem; }
+.view-switcher label { display: flex; align-items: center; gap: 10px; margin-left: auto;
+                       color: var(--muted); font-size: .78rem; font-weight: 650; }
+.view-switcher select { appearance: none; min-width: 220px; border: 1px solid #b8c6d4; border-radius: 8px;
+                        background: #fff; color: var(--brand); font: 650 .88rem 'Segoe UI', system-ui, sans-serif;
+                        padding: 8px 34px 8px 11px; cursor: pointer;
+                        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%235b7085' stroke-width='2'/%3E%3C/svg%3E");
+                        background-repeat: no-repeat; background-position: right 11px center; }
+.view-switcher select:focus-visible { outline: 3px solid rgba(111,142,170,.28); outline-offset: 2px; }
+.view-status { color: var(--muted); font-size: .76rem; min-width: 145px; }
+nav a[aria-current="page"] { background: rgba(255,255,255,.18); color: #fff; }
+@media (max-width: 760px) { .decision-grid { grid-template-columns: 1fr; } section { padding: 28px 20px; }
+  .view-switcher { position: relative; top: auto; display: grid; gap: 10px; }
+  .view-switcher label { display: grid; gap: 5px; margin-left: 0; }
+  .view-switcher select { width: 100%; min-width: 0; } .view-status { display: none; } }
 .tbl-wrap { overflow-x: auto; border-radius: 10px; }
 table { width: 100%; border-collapse: collapse; font-size: .87rem; margin: .5rem 0; }
 th { background: #354e6b; color: #fff;
@@ -1059,10 +1077,61 @@ svg .zero { stroke: #94a3b8; stroke-dasharray: 4 3; }
 svg .ci { stroke: var(--accent); stroke-width: 2; }
 svg .dot { fill: var(--brand); }
 footer { color: var(--muted); font-size: .85em; text-align: center; margin-top: 10px; }
-@media print { nav { display: none; } body { background: #fff; }
+@media print { nav, .view-switcher { display: none; } body { background: #fff; }
   section { box-shadow: none; border: 1px solid #ccc; page-break-inside: avoid; }
-  section::before { display: none; } main { padding: 0; } }
+  section::before { display: none; } [data-dashboard-view][hidden] { display: block !important; }
+  main { padding: 0; } }
 """
+
+
+_INTERACTION = """<script>
+(() => {
+  const selector = document.querySelector('#view-selector');
+  const views = [...document.querySelectorAll('[data-dashboard-view]')];
+  if (!selector || views.length === 0) return;
+
+  const valid = new Set(views.map((view) => view.id));
+  const status = document.querySelector('#view-status');
+  const viewLinks = [...document.querySelectorAll('nav a[href^="#"]')]
+    .filter((link) => valid.has(link.hash.slice(1)));
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const showView = (requested, { scroll = false, updateHash = false } = {}) => {
+    const id = valid.has(requested) ? requested : 'comparison';
+    views.forEach((view) => { view.hidden = view.id !== id; });
+    selector.value = id;
+    const label = selector.options[selector.selectedIndex].text;
+    if (status) status.textContent = `Showing ${label}`;
+    viewLinks.forEach((link) => {
+      if (link.hash === `#${id}`) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+    if (updateHash) history.replaceState(null, '', `#${id}`);
+    if (scroll) {
+      document.querySelector(`#${id}`).scrollIntoView({
+        behavior: reducedMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    }
+  };
+
+  selector.addEventListener('change', () => {
+    showView(selector.value, { scroll: true, updateHash: true });
+  });
+  viewLinks.forEach((link) => {
+    link.addEventListener('click', (event) => {
+      event.preventDefault();
+      showView(link.hash.slice(1), { scroll: true, updateHash: true });
+    });
+  });
+  window.addEventListener('hashchange', () => {
+    showView(location.hash.slice(1), { scroll: true });
+  });
+
+  const initial = location.hash.slice(1);
+  showView(valid.has(initial) ? initial : 'comparison');
+})();
+</script>"""
 
 
 def _hero(title: str, versions: list[_Version]) -> str:
@@ -1097,7 +1166,7 @@ def _version_section(version: _Version) -> str:
     conditions = [str(item) for item in readout["conditions"]]  # type: ignore[index]
     margins = readout["reference_margins"]
     return (
-        f'<section id="v{version.index}">'
+        f'<section id="v{version.index}" data-dashboard-view>'
         f"<h2>Version {version.index}: {version.heading}</h2>"
         '<div class="legend">'
         f'<span class="chip chip-blue">blocks {readout["block_count"]}</span>'
@@ -1118,6 +1187,24 @@ def _version_section(version: _Version) -> str:
         f"{_cells_table(version.records)}"
         f"{_internal_identities(version)}"
         "</section>"
+    )
+
+
+def _view_switcher(versions: list[_Version]) -> str:
+    options = ['<option value="comparison">Harness comparison</option>']
+    options.extend(
+        f'<option value="v{version.index}">{html.escape(version.display)}</option>'
+        for version in versions
+    )
+    return (
+        '<div class="view-switcher">'
+        '<div class="view-switcher-copy"><span class="eyebrow">Focused view</span>'
+        '<strong>Choose comparison or one model</strong></div>'
+        '<label for="view-selector">Dashboard view'
+        f'<select id="view-selector">{"".join(options)}</select></label>'
+        '<span id="view-status" class="view-status" aria-live="polite">'
+        'Showing Harness comparison</span>'
+        '</div>'
     )
 
 
@@ -1167,9 +1254,12 @@ def build_dashboard(
         f"<nav>{navigation}</nav><main>"
         f"{_hero(title, versions)}"
         f'<div class="callout warn">{html.escape(_BANNER)}</div>'
+        f"{_view_switcher(versions)}"
         f"{''.join(sections)}"
         '<footer>schema: harness-comparison/v1 + measurement-readout-v1 · authority: none · comparison: descriptive only</footer>'
-        "</main></body></html>\n"
+        "</main>"
+        f"{_INTERACTION}"
+        "</body></html>\n"
     )
 
 

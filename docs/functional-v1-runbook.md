@@ -405,8 +405,10 @@ record is never converted into a model failure.
 
 Reporting is read-only: it consumes sealed `run-record.json` files and needs no Docker,
 provider credential, or network access. The generated JSON and Markdown are paired
-diagnostic readouts; the HTML is a static, zero-JavaScript dashboard. All retain the
-`authority: none` / no-claims boundary of the source records.
+diagnostic readouts. The self-contained HTML uses a small inline selector to show the
+comparison or one complete precomputed model view; it makes no external request or
+client-side statistical calculation. All outputs retain the `authority: none` / no-claims
+boundary of the source records.
 
 Generate reports for every sealed run under `.model-benchmark/runs/`:
 

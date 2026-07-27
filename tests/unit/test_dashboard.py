@@ -128,13 +128,17 @@ def test_versions_render_as_one_section_per_manifest(tmp_path: Path) -> None:
 
     assert "Version 1:" in page and "Version 2:" in page
     assert page.count('id="comparison"') == 1
+    assert page.count("data-dashboard-view>") == 3
+    assert '<select id="view-selector">' in page
+    assert '<option value="comparison">Harness comparison</option>' in page
+    assert '<option value="v1">' in page and '<option value="v2">' in page
     assert ("a" * 64) in page and ("c" * 64) in page
 
 
 def test_charts_render_as_inline_svg_per_version(tmp_path: Path) -> None:
     page = build_dashboard(_two_runs(tmp_path), "Results")
 
-    # One tradeoff plot plus the per-version rate/token charts; zero JavaScript.
+    # One tradeoff plot plus the per-version rate/token charts; no external script.
     assert page.count("<svg ") == 8
     assert 'aria-label="Task success versus mean provider tokens"' in page
     assert "Provider tokens by run" in page
@@ -144,7 +148,7 @@ def test_charts_render_as_inline_svg_per_version(tmp_path: Path) -> None:
     assert "Task-success rate by test" in page
     assert "Task-success rate by test × harness" in page
     assert "Task-success rate by condition" in page
-    assert "<script" not in page
+    assert '<script src=' not in page
 
 def test_harness_comparison_appears_with_one_or_many_models(
     tmp_path: Path,
