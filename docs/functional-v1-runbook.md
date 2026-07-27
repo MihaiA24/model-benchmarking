@@ -444,6 +444,18 @@ The default output is `.model-benchmark/reports/comparison.json`. Pass record pa
 `--output`, or `--dashboard` to control the self-contained handoff. Its fields and selection
 rule are documented in [`comparison-v1-handoff.md`](../comparison-v1-handoff.md).
 
+Export one run with its complete per-cell evidence in the documented session format:
+
+```sh
+uv run --frozen scripts/export-functional-v1-session \
+  .model-benchmark/runs/<RUN_ID>/run-record.json
+```
+
+The default `handoff-<RUN_ID>.json` is written beside `dashboard.html` and links that
+dashboard when it exists. Unlike readout generation, this export requires the complete Run
+directory because it verifies and includes terminal, Result Bundle, and provider-response
+evidence. See [`functional-v1-handoff.md`](../functional-v1-handoff.md) for every field.
+
 To report only selected runs or choose another destination, pass their sealed records:
 
 ```sh

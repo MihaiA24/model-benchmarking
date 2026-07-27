@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""Export one reusable Functional V1 session handoff."""
+
+try:
+    from scripts.session_export import main
+except ImportError:  # pragma: no cover - direct execution from scripts/
+    from session_export import main
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
